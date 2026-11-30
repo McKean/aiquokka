@@ -44,3 +44,41 @@ func TestFetchWindowIDsAndAccount(t *testing.T) {
 		t.Fatalf("account = %+v", a)
 	}
 }
+
+func TestGetTokenFromCopilotCLI(t *testing.T) {
+	tests := []struct {
+		name    string
+		host    string
+		authKey string
+	}{
+		{"hostname", "github.com", "https://github.com:octocat"},
+		{"hostname with github suffix", "github.com", "https://github.com:octocat:github"},
+		{"full host with github suffix", "https://github.com", "https://github.com:octocat:github"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			t.Setenv("COPILOT_HOME", "")
+
+			dir := filepath.Join(home, ".copilot")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			config := "// Copilot CLI config\n// Do not edit\n" +
+				`{"lastLoggedInUser":{"host":"` + tt.host + `","login":"octocat"},"authTokens":{"` + tt.authKey + `":{"token":"cli-token"}}}`
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			app, err := getToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if app.OAuthToken != "cli-token" || app.User != "octocat" {
+				t.Fatalf("token = %+v", app)
+			}
+		})
+	}
+}

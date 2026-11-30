@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/McKean/aiquokka/internal/httpx"
@@ -63,7 +65,54 @@ func getToken() (appData, error) {
 			}
 		}
 	}
-	return appData{}, usage.NotConfigured("no Copilot credentials found in ~/.config/github-copilot/ (try signing in with your IDE)")
+
+	copilotHome := os.Getenv("COPILOT_HOME")
+	if copilotHome == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			copilotHome = filepath.Join(home, ".copilot")
+		}
+	}
+	if copilotHome != "" {
+		b, err := os.ReadFile(filepath.Join(copilotHome, "config.json"))
+		if err == nil {
+			var config struct {
+				LastLoggedInUser struct {
+					Host  string `json:"host"`
+					Login string `json:"login"`
+				} `json:"lastLoggedInUser"`
+				AuthTokens map[string]struct {
+					Token string `json:"token"`
+				} `json:"authTokens"`
+			}
+
+			lines := []byte{}
+			for _, line := range bytes.Split(b, []byte("\n")) {
+				if bytes.HasPrefix(line, []byte("//")) {
+					continue
+				}
+				lines = append(lines, line...)
+				lines = append(lines, '\n')
+			}
+			if err := json.Unmarshal(lines, &config); err == nil {
+				host := config.LastLoggedInUser.Host
+				login := config.LastLoggedInUser.Login
+				if login != "" {
+					hostname := strings.TrimSuffix(strings.TrimPrefix(host, "https://"), "/")
+					hostname = strings.TrimSuffix(strings.TrimPrefix(hostname, "http://"), "/")
+					for key, entry := range config.AuthTokens {
+						if entry.Token != "" && (key == fmt.Sprintf("https://%s:%s", host, login) ||
+							key == fmt.Sprintf("https://%s", host)+":"+login ||
+							key == host+":"+login ||
+							key == fmt.Sprintf("https://%s:%s", hostname, login) ||
+							key == fmt.Sprintf("https://%s:%s:github", hostname, login)) {
+							return appData{User: login, OAuthToken: entry.Token}, nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return appData{}, usage.NotConfigured("no Copilot credentials found in ~/.config/github-copilot/ or ~/.copilot/ (try signing in with your IDE or Copilot CLI)")
 }
 
 // Fetch reads local Copilot credentials and returns the current usage.
