@@ -101,6 +101,18 @@ func TestParseQuotaSummaryWindowIDsAndLengths(t *testing.T) {
 						"displayName": "Daily Limit Remaining",
 						"window": "daily",
 						"remainingFraction": 0.5
+					},
+					{
+						"bucketId": "unknown-no-reset",
+						"displayName": "No Reset Limit",
+						"window": "5h",
+						"remainingFraction": 1
+					},
+					{
+						"bucketId": "unknown-no-remaining",
+						"displayName": "No Remaining Limit",
+						"window": "weekly",
+						"resetTime": "2026-11-14T13:03:20Z"
 					}
 				]
 			}
@@ -111,8 +123,8 @@ func TestParseQuotaSummaryWindowIDsAndLengths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Windows) != 4 {
-		t.Fatalf("got %d windows, want 4", len(report.Windows))
+	if len(report.Windows) != 6 {
+		t.Fatalf("got %d windows, want 6", len(report.Windows))
 	}
 
 	w0 := report.Windows[0]
@@ -148,6 +160,19 @@ func TestParseQuotaSummaryWindowIDsAndLengths(t *testing.T) {
 	w3 := report.Windows[3]
 	if w3.Label != "Gemini 4 Argon - Daily Limit" || w3.Duration != 0 {
 		t.Errorf("w3 = %+v", w3)
+	}
+	if w3.UsedPercent != nil {
+		t.Errorf("w3.UsedPercent = %v, want nil without resetTime", w3.UsedPercent)
+	}
+
+	w4 := report.Windows[4]
+	if w4.UsedPercent != nil {
+		t.Errorf("w4.UsedPercent = %v, want nil without resetTime", w4.UsedPercent)
+	}
+
+	w5 := report.Windows[5]
+	if w5.UsedPercent != nil {
+		t.Errorf("w5.UsedPercent = %v, want nil without remainingFraction", w5.UsedPercent)
 	}
 }
 
@@ -509,7 +534,7 @@ func TestFetch401TriggersRefreshAndRetry(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer fresh-access" {
 				t.Errorf("retry quota auth = %q", r.Header.Get("Authorization"))
 			}
-			return http.StatusOK, `{"groups":[{"displayName":"Gemini Models","buckets":[{"displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":1}]}]}`
+			return http.StatusOK, `{"groups":[{"displayName":"Gemini Models","buckets":[{"displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":1,"resetTime":"2026-11-14T13:03:20Z"}]}]}`
 		default:
 			t.Fatalf("unexpected request: %s", r.URL.String())
 			return 0, ""

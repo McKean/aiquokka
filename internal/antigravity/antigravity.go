@@ -66,12 +66,12 @@ type quotaGroup struct {
 }
 
 type quotaBucket struct {
-	BucketID          string  `json:"bucketId"`
-	DisplayName       string  `json:"displayName"`
-	Window            string  `json:"window"`
-	RemainingFraction float64 `json:"remainingFraction"`
-	ResetTime         string  `json:"resetTime"`
-	Disabled          bool    `json:"disabled"`
+	BucketID          string   `json:"bucketId"`
+	DisplayName       string   `json:"displayName"`
+	Window            string   `json:"window"`
+	RemainingFraction *float64 `json:"remainingFraction"`
+	ResetTime         string   `json:"resetTime"`
+	Disabled          bool     `json:"disabled"`
 }
 
 // Fetch loads the stored Antigravity OAuth credentials, refreshes the access
@@ -218,7 +218,6 @@ func parseQuotaSummary(raw []byte) (*usage.Report, error) {
 			if b.Disabled {
 				continue
 			}
-			used := math.Max(0, math.Min(100, (1.0-b.RemainingFraction)*100.0))
 			bucketName := b.DisplayName
 			if bucketName == "" {
 				bucketName = b.BucketID
@@ -226,14 +225,17 @@ func parseQuotaSummary(raw []byte) (*usage.Report, error) {
 			// Keep the <group>/<bucket-display-name> slug format used by prior
 			// versions so callers filtering by Window.ID keep working.
 			w := usage.Window{
-				ID:          usage.Slug(group.DisplayName) + "/" + usage.Slug(bucketName),
-				Label:       fmt.Sprintf("%s - %s", group.DisplayName, bucketLabel(b.Window, bucketName)),
-				UsedPercent: &used,
+				ID:    usage.Slug(group.DisplayName) + "/" + usage.Slug(bucketName),
+				Label: fmt.Sprintf("%s - %s", group.DisplayName, bucketLabel(b.Window, bucketName)),
 			}
 			if b.ResetTime != "" {
 				if t, err := time.Parse(time.RFC3339Nano, b.ResetTime); err == nil {
 					w.ResetsAt = t
 				}
+			}
+			if b.RemainingFraction != nil && !w.ResetsAt.IsZero() {
+				used := math.Max(0, math.Min(100, (1.0-*b.RemainingFraction)*100.0))
+				w.UsedPercent = &used
 			}
 			switch b.Window {
 			case "weekly":
