@@ -324,7 +324,11 @@ Claude Code stores its OAuth credential in `~/.claude/.credentials.json` (under
 Keychain. Aiquokka prefers the credentials file when it holds a live OAuth
 access token. When the file is missing, unparseable, or expired, it reads the
 `Claude Code-credentials` item through the macOS `security` tool (the same
-helper Claude Code uses to write it), which avoids a Keychain permission dialog
+helper Claude Code uses to write it). With `$CLAUDE_CONFIG_DIR` set, Claude Code
+keeps one login per config directory, in the item named
+`Claude Code-credentials-<first 8 hex digits of the SHA-256 of the directory>`,
+and aiquokka reads that one, so each login reports its own usage. Reading
+through `security` avoids a Keychain permission dialog
 for the aiquokka binary, and uses it if it is live. Over SSH, unlock the login
 Keychain first with `security unlock-keychain`. If a permission dialog still
 cannot be confirmed remotely, aiquokka times out the Keychain read instead of

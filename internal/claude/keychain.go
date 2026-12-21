@@ -2,13 +2,32 @@ package claude
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
 
 const claudeCredentialsService = "Claude Code-credentials"
+
+// keychainService is the Keychain service Claude Code keeps the login under.
+// With $CLAUDE_CONFIG_DIR set, Claude Code keeps one login per config dir, in
+// a service named after the dir: the plain name, a dash, and the first 8 hex
+// digits of the SHA-256 of the dir as set. Without it, the plain name.
+func keychainService() string {
+	return keychainServiceFor(os.Getenv("CLAUDE_CONFIG_DIR"))
+}
+
+func keychainServiceFor(configDir string) string {
+	if configDir == "" {
+		return claudeCredentialsService
+	}
+	sum := sha256.Sum256([]byte(configDir))
+	return claudeCredentialsService + "-" + hex.EncodeToString(sum[:])[:8]
+}
 
 // errKeychainTimeout is returned when /usr/bin/security blocks, almost always
 // on a Keychain permission dialog that SSH cannot show or confirm.
