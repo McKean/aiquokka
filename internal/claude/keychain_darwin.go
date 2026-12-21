@@ -24,9 +24,9 @@ const securityReadTimeout = 3 * time.Second
 // Calls are time-bounded so a dialog over SSH cannot hang the process.
 func loadKeychainCredentials(ctx context.Context) ([]byte, []byte, error) {
 	account := keychainAccount()
-	data, err := securityFindPassword(ctx, claudeCredentialsService, account)
+	data, err := securityFindPassword(ctx, keychainService(), account)
 	if err != nil && account != "" && !errors.Is(err, errKeychainTimeout) && !errors.Is(err, context.Canceled) {
-		data, err = securityFindPassword(ctx, claudeCredentialsService, "")
+		data, err = securityFindPassword(ctx, keychainService(), "")
 		account = ""
 	}
 	if err != nil {
@@ -40,14 +40,14 @@ func persistKeychainCredentials(ctx context.Context, item, data []byte) error {
 	if account == "" {
 		account = keychainAccount()
 	}
-	return securityAddPassword(ctx, claudeCredentialsService, account, data)
+	return securityAddPassword(ctx, keychainService(), account, data)
 }
 
 func loadKeychainCredential(ctx context.Context, item []byte) ([]byte, error) {
 	account := string(item)
-	data, err := securityFindPassword(ctx, claudeCredentialsService, account)
+	data, err := securityFindPassword(ctx, keychainService(), account)
 	if err != nil && account != "" && !errors.Is(err, context.Canceled) {
-		return securityFindPassword(ctx, claudeCredentialsService, "")
+		return securityFindPassword(ctx, keychainService(), "")
 	}
 	return data, err
 }

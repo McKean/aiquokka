@@ -52,3 +52,29 @@ func TestClassifySecurityErrorTimeout(t *testing.T) {
 		t.Fatalf("expected permission-dialog hint, got %v", err)
 	}
 }
+
+func TestKeychainServicePlainWithoutConfigDir(t *testing.T) {
+	if got := keychainServiceFor(""); got != "Claude Code-credentials" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestKeychainServiceNamedAfterConfigDir(t *testing.T) {
+	// sha256("/Users/alice/.claude-work") starts with these 8 hex digits.
+	got := keychainServiceFor("/Users/alice/.claude-work")
+	want := "Claude Code-credentials-be865d75"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestKeychainServiceFollowsEnv(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/claude-x")
+	if got := keychainService(); got != keychainServiceFor("/tmp/claude-x") {
+		t.Fatalf("got %q", got)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if got := keychainService(); got != "Claude Code-credentials" {
+		t.Fatalf("got %q", got)
+	}
+}
