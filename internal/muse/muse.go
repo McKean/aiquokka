@@ -66,7 +66,7 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reportFromMint(resp), nil
+	return reportFromMint(resp)
 }
 
 // mintTTL is how long one key-mint response is reused within the process. The
@@ -144,8 +144,13 @@ func parseMint(body []byte) (*mintResponse, error) {
 
 // reportFromMint converts the quota block to the shared model. A missing
 // subs_usage is meaningful — Meta omits it while the 5-hour window is idle —
-// so it stays unknown rather than becoming a fake 0%.
-func reportFromMint(resp *mintResponse) *usage.Report {
+// so it stays unknown rather than becoming a fake 0%. An unrecognized empty
+// envelope or a subs_usage whose reported windows are all malformed returns an
+// error instead of pretending to be idle.
+func reportFromMint(resp *mintResponse) (*usage.Report, error) {
+	if resp == nil || (resp.IsSubsActive == nil && !resp.RequirePayment && resp.SubsTierName == "" && resp.SubsUsage == nil) {
+		return nil, fmt.Errorf("Muse quota response had unexpected shape")
+	}
 	report := &usage.Report{Provider: "Muse", Plan: resp.SubsTierName}
 	if report.Plan == "" && resp.SubsUsage != nil {
 		report.Plan = resp.SubsUsage.Tier
@@ -163,7 +168,7 @@ func reportFromMint(resp *mintResponse) *usage.Report {
 		if active && !resp.RequirePayment {
 			report.Extra = append(report.Extra, usage.Fact{Label: "Usage", Value: "idle — no active window reported"})
 		}
-		return report
+		return report, nil
 	}
 
 	if w := rollingWindow(resp.SubsUsage.Window); w != nil {
@@ -173,9 +178,12 @@ func reportFromMint(resp *mintResponse) *usage.Report {
 		report.Windows = append(report.Windows, *w)
 	}
 	if len(report.Windows) == 0 {
+		if resp.SubsUsage.Window != nil || resp.SubsUsage.Weekly != nil {
+			return nil, fmt.Errorf("Muse quota response contained only malformed windows")
+		}
 		report.Extra = append(report.Extra, usage.Fact{Label: "Usage", Value: "idle — no active window reported"})
 	}
-	return report
+	return report, nil
 }
 
 // defaultRollingMins is the rolling window's length. The payload confirms it
@@ -187,11 +195,15 @@ func rollingWindow(snap *windowSnapshot) *usage.Window {
 	if !ok {
 		return nil
 	}
+	used = usage.ClampPercent(used)
 	mins, ok := number(snapField(snap, func(s *windowSnapshot) any { return s.WindowDurationMins }))
-	if !ok || mins <= 0 {
+	if !ok || mins <= 0 || mins > 1e7 {
 		mins = defaultRollingMins
 	}
-	dur := time.Duration(mins) * time.Minute
+	dur := time.Duration(math.Round(mins * float64(time.Minute)))
+	if dur <= 0 {
+		dur = defaultRollingMins * time.Minute
+	}
 	id := usage.LengthID(dur)
 	if id == "" {
 		id = "window"
@@ -210,6 +222,7 @@ func weeklyWindow(snap *windowSnapshot) *usage.Window {
 	if !ok {
 		return nil
 	}
+	used = usage.ClampPercent(used)
 	return &usage.Window{
 		ID:          "weekly",
 		Label:       "Weekly",
@@ -250,7 +263,10 @@ func number(v any) (float64, bool) {
 		return n, true
 	case json.Number:
 		f, err := n.Float64()
-		return f, err == nil
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
 	}
 	return 0, false
 }
@@ -269,7 +285,7 @@ func resetsAt(v any) time.Time {
 		if secs >= 1e11 {
 			secs /= 1000
 		}
-		if secs < 0 || secs > 1<<40 {
+		if secs <= 0 || secs > 1<<40 {
 			return time.Time{}
 		}
 		s, frac := int64(secs), secs-float64(int64(secs))

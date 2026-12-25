@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,19 +25,17 @@ type appData struct {
 	OAuthToken string `json:"oauth_token"`
 }
 
+type quotaSnapshot struct {
+	PercentRemaining *float64 `json:"percent_remaining"`
+}
+
 type copilotResponse struct {
 	CopilotPlan       string `json:"copilot_plan"`
 	QuotaResetDateUTC string `json:"quota_reset_date_utc"`
 	QuotaSnapshots    struct {
-		PremiumInteractions *struct {
-			PercentRemaining float64 `json:"percent_remaining"`
-		} `json:"premium_interactions"`
-		Chat *struct {
-			PercentRemaining float64 `json:"percent_remaining"`
-		} `json:"chat"`
-		Completions *struct {
-			PercentRemaining float64 `json:"percent_remaining"`
-		} `json:"completions"`
+		PremiumInteractions *quotaSnapshot `json:"premium_interactions"`
+		Chat                *quotaSnapshot `json:"chat"`
+		Completions         *quotaSnapshot `json:"completions"`
 	} `json:"quota_snapshots"`
 }
 
@@ -59,7 +59,8 @@ func getToken() (appData, error) {
 		if err := json.Unmarshal(b, &apps); err != nil {
 			continue
 		}
-		for _, app := range apps {
+		for _, key := range slices.Sorted(maps.Keys(apps)) {
+			app := apps[key]
 			if app.OAuthToken != "" {
 				return app, nil
 			}
@@ -99,7 +100,8 @@ func getToken() (appData, error) {
 				if login != "" {
 					hostname := strings.TrimSuffix(strings.TrimPrefix(host, "https://"), "/")
 					hostname = strings.TrimSuffix(strings.TrimPrefix(hostname, "http://"), "/")
-					for key, entry := range config.AuthTokens {
+					for _, key := range slices.Sorted(maps.Keys(config.AuthTokens)) {
+						entry := config.AuthTokens[key]
 						if entry.Token != "" && (key == fmt.Sprintf("https://%s:%s", host, login) ||
 							key == fmt.Sprintf("https://%s", host)+":"+login ||
 							key == host+":"+login ||
@@ -160,11 +162,9 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	}
 
 	// Each ID is the snapshot's own key in quota_snapshots.
-	addWindow := func(id, label string, snap *struct {
-		PercentRemaining float64 `json:"percent_remaining"`
-	}) {
-		if snap != nil {
-			used := 100.0 - snap.PercentRemaining
+	addWindow := func(id, label string, snap *quotaSnapshot) {
+		if snap != nil && snap.PercentRemaining != nil {
+			used := usage.ClampPercent(100.0 - *snap.PercentRemaining)
 			report.Windows = append(report.Windows, usage.Window{
 				ID:          id,
 				Label:       label,
@@ -179,5 +179,8 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	addWindow("chat", "Chat", out.QuotaSnapshots.Chat)
 	addWindow("completions", "Completions", out.QuotaSnapshots.Completions)
 
+	if len(report.Windows) == 0 {
+		return nil, fmt.Errorf("Copilot usage response contained no quota snapshots")
+	}
 	return report, nil
 }

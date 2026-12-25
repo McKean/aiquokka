@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -73,6 +74,9 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 			report.Windows = append(report.Windows, *win)
 		}
 	}
+	if len(report.Windows) == 0 {
+		return nil, fmt.Errorf("Codex usage response contained no quota windows")
+	}
 	report.Extra = extras(resp)
 	return report, nil
 }
@@ -129,20 +133,25 @@ func doUsage(ctx context.Context, accessToken, accountID string) (*usageResponse
 	return &out, httpResp.StatusCode, nil
 }
 
+// maxResetUnix is 9999-12-31T23:59:59Z, the upper bound of RFC3339 /
+// time.MarshalJSON, rejecting millisecond-shaped or corrupt epochs.
+const maxResetUnix = 253402300799
+
 // toWindow converts a /wham/usage window to the shared model, deriving the
 // label from the window's duration.
 func toWindow(w *window, now time.Time) *usage.Window {
-	if w == nil || w.UsedPercent == nil {
+	if w == nil || w.UsedPercent == nil || math.IsNaN(*w.UsedPercent) || math.IsInf(*w.UsedPercent, 0) {
 		return nil
 	}
-	out := usage.Window{Label: windowLabel(w.LimitWindowSeconds), UsedPercent: w.UsedPercent}
+	pct := usage.ClampPercent(*w.UsedPercent)
+	out := usage.Window{Label: windowLabel(w.LimitWindowSeconds), UsedPercent: &pct}
 	if w.LimitWindowSeconds > 0 {
 		out.Duration = time.Duration(w.LimitWindowSeconds) * time.Second
 	}
 	switch {
-	case w.ResetAt != nil && *w.ResetAt > 0:
+	case w.ResetAt != nil && *w.ResetAt > 0 && *w.ResetAt <= maxResetUnix:
 		out.ResetsAt = time.Unix(*w.ResetAt, 0)
-	case w.ResetAfterSeconds != nil && *w.ResetAfterSeconds > 0:
+	case w.ResetAfterSeconds != nil && *w.ResetAfterSeconds > 0 && *w.ResetAfterSeconds <= 1<<32:
 		out.ResetsAt = now.Add(time.Duration(*w.ResetAfterSeconds) * time.Second)
 	}
 	return &out
@@ -150,9 +159,10 @@ func toWindow(w *window, now time.Time) *usage.Window {
 
 // windowLabel names a window by its length in seconds.
 func windowLabel(seconds int64) string {
-	switch seconds {
-	case 0:
+	if seconds <= 0 {
 		return "window"
+	}
+	switch seconds {
 	case 18000:
 		return "5h"
 	case 604800:

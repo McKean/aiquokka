@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -84,9 +85,11 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	if w := billingWindow(bill); w != nil {
-		report.Windows = append(report.Windows, *w)
+	w := billingWindow(bill)
+	if w == nil {
+		return nil, fmt.Errorf("Grok billing response contained no usage period")
 	}
+	report.Windows = append(report.Windows, *w)
 	return report, nil
 }
 
@@ -94,13 +97,22 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 // is "credits used" (omitted by the server when 0), and the reset is the end of
 // the current period.
 func billingWindow(b *billingResponse) *usage.Window {
+	if b == nil {
+		return nil
+	}
 	cp := b.Config.CurrentPeriod
 	if cp == nil {
 		return nil
 	}
+	if cp.Type == "" && cp.Start == "" && cp.End == "" && b.Config.CreditUsagePercent == nil {
+		return nil
+	}
 	pct := 0.0
 	if b.Config.CreditUsagePercent != nil {
-		pct = *b.Config.CreditUsagePercent
+		if math.IsNaN(*b.Config.CreditUsagePercent) || math.IsInf(*b.Config.CreditUsagePercent, 0) {
+			return nil
+		}
+		pct = usage.ClampPercent(*b.Config.CreditUsagePercent)
 	}
 	w := usage.Window{ID: periodID(cp.Type), Label: periodLabel(cp.Type), UsedPercent: &pct}
 	var start, end time.Time

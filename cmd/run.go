@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/McKean/aiquokka/internal/httpx"
+	"github.com/McKean/aiquokka/internal/muse"
 	"github.com/McKean/aiquokka/internal/usage"
 	"gopkg.in/yaml.v3"
 )
@@ -45,17 +46,54 @@ func fetchContext(ctx context.Context) context.Context {
 // fetcher fetches a usage report for one provider.
 type fetcher func(ctx context.Context) (*usage.Report, error)
 
-// provider pairs a display name with its fetcher.
+// provider pairs a display name (and optional CLI aliases) with its fetcher.
 type provider struct {
-	name  string
-	fetch fetcher
+	name    string
+	aliases []string
+	fetch   fetcher
+}
+
+func (p provider) matches(name string) bool {
+	if strings.EqualFold(p.name, name) {
+		return true
+	}
+	for _, alias := range p.aliases {
+		if strings.EqualFold(alias, name) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	defaultSingleTimeout    = 20 * time.Second
+	defaultAggregateTimeout = 30 * time.Second
+	museTimeoutHeadroom     = 5 * time.Second
+)
+
+// Allow muse serve to finish before the outer command deadline.
+func commandTimeout(defaultTimeout time.Duration) time.Duration {
+	if mt, ok := muse.ServeTimeoutOverride(); ok {
+		return max(defaultTimeout, mt+museTimeoutHeadroom)
+	}
+	return defaultTimeout
+}
+
+// fetchAnsweredDeadline bounds batch/structured aggregate collection, matching
+// httpx.Client.Timeout unless AIQUOKKA_MUSE_CLI_TIMEOUT asks for longer.
+func fetchAnsweredDeadline() time.Duration {
+	d := httpx.Client.Timeout
+	if mt, ok := muse.ServeTimeoutOverride(); ok && mt > d {
+		d = mt
+	}
+	return d
 }
 
 // run executes a single provider fetch and renders the result honoring --json.
 // With --watch, it refreshes every watchInterval until interrupted.
 func run(f fetcher) error {
 	return maybeWatch(func(parent context.Context) error {
-		ctx, cancel := context.WithTimeout(fetchContext(parent), 20*time.Second)
+		ctx, cancel := context.WithTimeout(fetchContext(parent), commandTimeout(defaultSingleTimeout))
 		defer cancel()
 
 		report, err := f(ctx)
@@ -63,10 +101,14 @@ func run(f fetcher) error {
 			return err
 		}
 
+		now := time.Now()
+		if report.EvaluatedAt.IsZero() {
+			report.EvaluatedAt = now
+		}
 		if structured() {
 			return emit(report)
 		}
-		usage.Render(os.Stdout, report, time.Now())
+		usage.Render(os.Stdout, report, now)
 		return nil
 	})
 }
@@ -160,7 +202,7 @@ type fetchResult struct {
 // With --watch, the whole view refreshes every watchInterval until interrupted.
 func runAll(providers []provider) error {
 	return maybeWatch(func(parent context.Context) error {
-		ctx, cancel := context.WithTimeout(fetchContext(parent), 30*time.Second)
+		ctx, cancel := context.WithTimeout(fetchContext(parent), commandTimeout(defaultAggregateTimeout))
 		defer cancel()
 
 		if structured() {
@@ -175,10 +217,14 @@ func runAll(providers []provider) error {
 
 func runAllStructured(ctx context.Context, providers []provider) error {
 	results := fetchAnswered(ctx, providers)
+	now := time.Now()
 	out := map[string]any{}
 	for _, r := range results {
 		switch {
 		case r.err == nil:
+			if r.report != nil && r.report.EvaluatedAt.IsZero() {
+				r.report.EvaluatedAt = now
+			}
 			out[strings.ToLower(r.name)] = r.report
 		case usage.IsNotConfigured(r.err):
 			// Skip providers the user doesn't use.
@@ -384,13 +430,16 @@ func fetchAll(ctx context.Context, providers []provider) []fetchResult {
 // provider that makes several in series, or waits on something else (its own
 // CLI, the Keychain).
 func fetchAnswered(ctx context.Context, providers []provider) []fetchResult {
-	return fetchWithin(ctx, providers, httpx.Client.Timeout)
+	return fetchWithin(ctx, providers, fetchAnsweredDeadline())
 }
 
 // fetchWithin runs every provider concurrently and returns results in the same
 // order as providers. A provider that has not answered within deadline is
-// reported as failed; zero waits for all of them.
+// reported as failed and its context is cancelled; zero waits for all of them.
 func fetchWithin(ctx context.Context, providers []provider, deadline time.Duration) []fetchResult {
+	fetchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	var late <-chan time.Time
 	if deadline > 0 {
 		timer := time.NewTimer(deadline)
@@ -409,7 +458,7 @@ func fetchWithin(ctx context.Context, providers []provider, deadline time.Durati
 	for i, p := range providers {
 		results[i] = fetchResult{name: p.name, err: fmt.Errorf("did not answer within %s", deadline)}
 		go func(i int, p provider) {
-			r, err := p.fetch(ctx)
+			r, err := p.fetch(fetchCtx)
 			ch <- answer{i: i, report: r, err: err}
 		}(i, p)
 	}

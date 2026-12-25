@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,8 +33,8 @@ func (n *num) UnmarshalJSON(b []byte) error {
 	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		f, ferr := strconv.ParseFloat(s, 64)
-		if ferr != nil {
-			return fmt.Errorf("kimi: unparseable count %q", s)
+		if ferr != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("kimi: unparseable usage count")
 		}
 		v = int64(f)
 	}
@@ -112,6 +113,9 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 			report.Windows = append(report.Windows, *w)
 		}
 	}
+	if len(report.Windows) == 0 {
+		return nil, fmt.Errorf("Kimi usage response contained no quota windows")
+	}
 	return report, nil
 }
 
@@ -125,17 +129,25 @@ func limitID(d time.Duration) string {
 }
 
 // windowDuration converts a window spec (duration + timeUnit) to a Duration.
+// Unknown or empty units return 0 so callers treat the duration as unknown
+// rather than misinterpreting it as minutes.
 func windowDuration(w window) time.Duration {
 	if w.Duration <= 0 {
 		return 0
 	}
 	switch normalizeUnit(w.TimeUnit) {
+	case "SECOND":
+		return time.Duration(w.Duration) * time.Second
+	case "MINUTE":
+		return time.Duration(w.Duration) * time.Minute
 	case "HOUR":
 		return time.Duration(w.Duration) * time.Hour
 	case "DAY":
 		return time.Duration(w.Duration) * 24 * time.Hour
-	default: // MINUTE
-		return time.Duration(w.Duration) * time.Minute
+	case "WEEK":
+		return time.Duration(w.Duration) * 7 * 24 * time.Hour
+	default:
+		return 0
 	}
 }
 
@@ -190,22 +202,8 @@ func windowLabel(d row, w window) string {
 	if name := firstNonEmpty(d.Name, d.Title, d.Scope); name != "" {
 		return name
 	}
-	if w.Duration > 0 && w.TimeUnit != "" {
-		mins := w.Duration
-		switch normalizeUnit(w.TimeUnit) {
-		case "HOUR":
-			mins = w.Duration * 60
-		case "DAY":
-			mins = w.Duration * 60 * 24
-		}
-		switch {
-		case mins%(60*24) == 0:
-			return itoa(mins/(60*24)) + "d"
-		case mins%60 == 0:
-			return itoa(mins/60) + "h"
-		default:
-			return itoa(mins) + "m"
-		}
+	if id := usage.LengthID(windowDuration(w)); id != "" {
+		return id
 	}
 	return "window"
 }
@@ -232,7 +230,7 @@ func toWindow(label string, d row) *usage.Window {
 	}
 	out := usage.Window{Label: label, Used: used, Limit: limit}
 	if used != nil && limit != nil && *limit > 0 {
-		percent := float64(*used) / float64(*limit) * 100
+		percent := usage.ClampPercent(float64(*used) / float64(*limit) * 100)
 		out.UsedPercent = &percent
 	}
 	if reset := firstNonEmpty(d.ResetAt, d.ResetAt2, d.ResetTime, d.ResetTime2); reset != "" {

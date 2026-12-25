@@ -290,3 +290,18 @@ func TestFetchErrorsOfTheTwoCalls(t *testing.T) {
 		t.Fatalf("err = %v, want the bundles call's error", err)
 	}
 }
+
+func TestFetchRejectsMalformedBundlesEnvelope(t *testing.T) {
+	t.Setenv("ZAI_API_KEY", "myid.mysecret")
+	t.Setenv("ZAI_BASE_URL", "")
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/tokenAccounts/list/my") {
+			return http.StatusOK, `{}`
+		}
+		return http.StatusOK, `{"success":true,"data":{"balance":3.5}}`
+	})
+
+	if _, err := Fetch(context.Background()); err == nil {
+		t.Fatal("Fetch succeeded on malformed bundles envelope, want error")
+	}
+}

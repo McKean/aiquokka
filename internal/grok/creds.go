@@ -4,8 +4,10 @@ package grok
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,15 +70,15 @@ func loadAccount() (*account, string, error) {
 	if err := json.Unmarshal(data, &accounts); err != nil {
 		return nil, "", fmt.Errorf("parsing %s: %w", path, err)
 	}
-	for key, acc := range accounts {
+	for _, key := range slices.Sorted(maps.Keys(accounts)) {
 		if !strings.Contains(key, "x.ai") {
 			continue
 		}
+		acc := accounts[key]
 		if acc.Key == "" {
 			continue
 		}
-		a := acc
-		return &a, key, nil
+		return &acc, key, nil
 	}
 	return nil, "", usage.NotConfigured("no usable x.ai account in %s — run `grok` to log in", path)
 }

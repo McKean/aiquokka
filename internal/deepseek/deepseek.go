@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -24,7 +25,7 @@ func baseURL() string {
 
 // balanceResponse mirrors GET /user/balance.
 type balanceResponse struct {
-	IsAvailable  bool          `json:"is_available"`
+	IsAvailable  *bool         `json:"is_available"`
 	BalanceInfos []balanceInfo `json:"balance_infos"`
 }
 
@@ -48,7 +49,7 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reportFromResponse(resp), nil
+	return reportFromResponse(resp)
 }
 
 // getBalance performs the authenticated balance request.
@@ -83,11 +84,14 @@ func getBalance(ctx context.Context, key string) (*balanceResponse, error) {
 // reportFromResponse converts a balance response into the shared model. The
 // total balance becomes a remaining-balance window (a full bar that ends at
 // zero), and the granted/topped-up split is surfaced as extra facts.
-func reportFromResponse(resp *balanceResponse) *usage.Report {
+func reportFromResponse(resp *balanceResponse) (*usage.Report, error) {
+	if resp == nil || resp.IsAvailable == nil {
+		return nil, fmt.Errorf("DeepSeek balance response had unexpected shape")
+	}
 	report := &usage.Report{Provider: "DeepSeek"}
-	if resp == nil || !resp.IsAvailable {
+	if !*resp.IsAvailable {
 		report.Extra = append(report.Extra, usage.Fact{Label: "Status", Value: "unavailable"})
-		return report
+		return report, nil
 	}
 
 	multi := len(resp.BalanceInfos) > 1
@@ -118,9 +122,9 @@ func reportFromResponse(resp *balanceResponse) *usage.Report {
 		}
 	}
 	if len(report.Windows) == 0 {
-		report.Extra = append(report.Extra, usage.Fact{Label: "Balance", Value: "unknown"})
+		return nil, fmt.Errorf("DeepSeek balance response had no usable balance entries")
 	}
-	return report
+	return report, nil
 }
 
 // balanceID names a balance by its currency whether or not the label shows it:
@@ -147,5 +151,12 @@ func parseMoney(s string) (float64, error) {
 	if s == "" {
 		return 0, fmt.Errorf("empty balance amount")
 	}
-	return strconv.ParseFloat(s, 64)
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("non-finite balance amount")
+	}
+	return v, nil
 }

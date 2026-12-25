@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -63,11 +62,27 @@ func levelFor(pct float64, threshold int) limitLevel {
 
 func canonicalProvider(name string) (string, bool) {
 	for _, p := range allProviders {
-		if strings.EqualFold(p.name, name) {
+		if p.matches(name) {
 			return p.name, true
 		}
 	}
 	return "", false
+}
+
+func resolveTrayProviders(specific string) ([]provider, error) {
+	if specific == "" {
+		return allProviders, nil
+	}
+	var filtered []provider
+	for _, p := range allProviders {
+		if p.matches(specific) {
+			filtered = append(filtered, p)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, fmt.Errorf("unknown provider %q", specific)
+	}
+	return filtered, nil
 }
 
 func pinFor(pinned string, providers []provider) string {
@@ -111,18 +126,9 @@ The alert threshold, interval and notification toggles chosen in the menu are sa
 and reused on the next launch; flags passed explicitly take precedence.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			providers := allProviders
-			if specificProvider != "" {
-				var filtered []provider
-				for _, p := range allProviders {
-					if strings.EqualFold(p.name, specificProvider) {
-						filtered = append(filtered, p)
-					}
-				}
-				if len(filtered) == 0 {
-					return fmt.Errorf("unknown provider %q", specificProvider)
-				}
-				providers = filtered
+			providers, err := resolveTrayProviders(specificProvider)
+			if err != nil {
+				return err
 			}
 			if cfg.interval < trayMinInterval {
 				return fmt.Errorf("--interval must be at least %s, the providers rate-limit faster polling", trayMinInterval)
