@@ -7,11 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/McKean/aiquokka/internal/credfile"
 )
 
 // securityReadTimeout is how long we wait for /usr/bin/security before
@@ -60,7 +64,7 @@ func keychainAccount() string {
 }
 
 func securityFindPassword(ctx context.Context, service, account string) ([]byte, error) {
-	stdout, stderr, err := runSecurity(ctx, findPasswordArgs(service, account, true)...)
+	stdout, stderr, err := runSecurity(ctx, nil, findPasswordArgs(service, account, true)...)
 	if err != nil {
 		return nil, classifySecurityError(err, string(stderr))
 	}
@@ -86,27 +90,15 @@ func securityAddPassword(ctx context.Context, service, account string, data []by
 	if account == "" {
 		return fmt.Errorf("updating Claude Code credentials in Keychain: missing account")
 	}
-	_, stderr, err := runSecurity(ctx,
-		"add-generic-password",
-		"-U",
-		"-s", service,
-		"-a", account,
-		"-w", string(data),
-	)
+	stdinCmd, err := credfile.BuildSecurityAddStdin(service, account, data)
 	if err != nil {
-		if errors.Is(err, errKeychainTimeout) {
-			return fmt.Errorf("updating Claude Code credentials in Keychain: %w: %s", err, keychainPromptHint)
-		}
-		msg := bytes.TrimSpace(stderr)
-		if len(msg) == 0 {
-			return fmt.Errorf("updating Claude Code credentials in Keychain: %w", err)
-		}
-		return fmt.Errorf("updating Claude Code credentials in Keychain: %s", msg)
+		return fmt.Errorf("updating Claude Code credentials in Keychain: %w", err)
 	}
-	return nil
+	_, stderr, err := runSecurity(ctx, strings.NewReader(stdinCmd), "-i")
+	return classifySecurityWriteError(credfile.SecurityInteractiveErr(err, stderr))
 }
 
-func runSecurity(parent context.Context, args ...string) (stdout, stderr []byte, err error) {
+func runSecurity(parent context.Context, stdin io.Reader, args ...string) (stdout, stderr []byte, err error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -114,6 +106,7 @@ func runSecurity(parent context.Context, args ...string) (stdout, stderr []byte,
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/security", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdin = stdin
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

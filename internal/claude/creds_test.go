@@ -232,6 +232,63 @@ func TestPersistKeychainMergesIntoFreshCredential(t *testing.T) {
 	assertJSONField(t, mustObject(t, written, "claudeAiOauth"), "accessToken", "new")
 }
 
+func TestEmptyAccountKeychainSourcePersistsToKeychainNotFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	origReadAll := readKeychainCredentials
+	origReadItem := readKeychainItem
+	origUpdate := updateKeychainItem
+	t.Cleanup(func() {
+		readKeychainCredentials = origReadAll
+		readKeychainItem = origReadItem
+		updateKeychainItem = origUpdate
+	})
+
+	readKeychainCredentials = func(context.Context) ([]byte, []byte, error) {
+		// Service-only match returns empty account item []byte("").
+		return []byte(`{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-ref"}}`), nil, nil
+	}
+	readKeychainItem = func(context.Context, []byte) ([]byte, error) {
+		return []byte(`{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-ref"}}`), nil
+	}
+	var updated bool
+	var written []byte
+	updateKeychainItem = func(_ context.Context, _ []byte, data []byte) error {
+		updated = true
+		written = append([]byte(nil), data...)
+		return nil
+	}
+
+	o, err := loadCredentials(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.source.isKeychain() {
+		t.Fatal("isKeychain() = false, want true even when account item is empty")
+	}
+	o.AccessToken = "new"
+	if err := persist(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !updated {
+		t.Fatal("persist did not write back to Keychain")
+	}
+	if len(written) == 0 || string(written[0:1]) != "{" || containsNewline(written) {
+		t.Fatalf("expected compact single-line JSON for Keychain, got %q", written)
+	}
+	assertJSONField(t, mustObject(t, written, "claudeAiOauth"), "accessToken", "new")
+}
+
+func containsNewline(b []byte) bool {
+	for _, c := range b {
+		if c == '\n' || c == '\r' {
+			return true
+		}
+	}
+	return false
+}
+
 func mustObject(t *testing.T, data []byte, field string) []byte {
 	t.Helper()
 	var object map[string]json.RawMessage

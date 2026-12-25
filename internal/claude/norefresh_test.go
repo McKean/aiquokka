@@ -3,10 +3,15 @@ package claude
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/McKean/aiquokka/internal/httpx/httpxtest"
 	"github.com/McKean/aiquokka/internal/usage"
@@ -191,5 +196,169 @@ func TestWindowIDIsTheLimitKind(t *testing.T) {
 		if w.Model != "" {
 			t.Fatalf("%s Model = %q, want none", kind, w.Model)
 		}
+	}
+}
+
+func TestExpiredApplies60sMargin(t *testing.T) {
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	if !(oauth{ExpiresAt: now.Add(30 * time.Second).UnixMilli()}).expired(now) {
+		t.Fatal("token expiring in 30s should be treated as expired (60s margin)")
+	}
+	if (oauth{ExpiresAt: now.Add(90 * time.Second).UnixMilli()}).expired(now) {
+		t.Fatal("token expiring in 90s should not be treated as expired")
+	}
+}
+
+func TestFetchRefreshesOnceOn401AndPersistsTight0600(t *testing.T) {
+	future := time.Now().Add(time.Hour).UnixMilli()
+	home := writeHome(t, map[string]string{
+		".claude/.credentials.json": `{"claudeAiOauth":{"accessToken":"stale","refreshToken":"old-ref","expiresAt":` + jsonInt(future) + `,"keep":"yes"}}`,
+	})
+	credPath := filepath.Join(home, ".claude", ".credentials.json")
+	if err := os.Chmod(credPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var usageCalls, refreshCalls int
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodPost {
+			refreshCalls++
+			return http.StatusOK, `{"access_token":"fresh","refresh_token":"new-ref","expires_in":3600}`
+		}
+		usageCalls++
+		if usageCalls == 1 {
+			if r.Header.Get("Authorization") != "Bearer stale" {
+				t.Errorf("first usage auth = %q", r.Header.Get("Authorization"))
+			}
+			return http.StatusUnauthorized, `{"error":"unauthorized"}`
+		}
+		if r.Header.Get("Authorization") != "Bearer fresh" {
+			t.Errorf("retry usage auth = %q", r.Header.Get("Authorization"))
+		}
+		return http.StatusOK, `{"limits":[{"kind":"session","percent":42}]}`
+	})
+
+	report, err := Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshCalls != 1 || usageCalls != 2 {
+		t.Fatalf("refreshCalls=%d usageCalls=%d, want 1 and 2", refreshCalls, usageCalls)
+	}
+	if len(report.Windows) != 1 || *report.Windows[0].UsedPercent != 42 {
+		t.Fatalf("windows = %+v", report.Windows)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(credPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %04o, want 0600", info.Mode().Perm())
+		}
+	}
+	saved, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), `"fresh"`) || !strings.Contains(string(saved), `"keep": "yes"`) {
+		t.Fatalf("persisted file unexpected:\n%s", saved)
+	}
+}
+
+func TestFetchDoesNotDoubleRefreshOn401AfterProactiveRefresh(t *testing.T) {
+	soon := time.Now().Add(30 * time.Second).UnixMilli()
+	writeHome(t, map[string]string{
+		".claude/.credentials.json": `{"claudeAiOauth":{"accessToken":"expiring","refreshToken":"old-ref","expiresAt":` + jsonInt(soon) + `}}`,
+	})
+
+	var refreshCalls int
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodPost {
+			refreshCalls++
+			return http.StatusOK, `{"access_token":"fresh","refresh_token":"new-ref","expires_in":3600}`
+		}
+		return http.StatusUnauthorized, `{"error":"still_rejected"}`
+	})
+
+	if _, err := Fetch(context.Background()); err == nil {
+		t.Fatal("Fetch succeeded on 401, want error")
+	}
+	if refreshCalls != 1 {
+		t.Fatalf("refreshCalls = %d, want 1 (must not refresh twice)", refreshCalls)
+	}
+}
+
+func TestFetchWithoutRefreshDoesNotRefreshOn401(t *testing.T) {
+	future := time.Now().Add(time.Hour).UnixMilli()
+	stored := `{"claudeAiOauth":{"accessToken":"stale","refreshToken":"old-ref","expiresAt":` + jsonInt(future) + `}}`
+	home := writeHome(t, map[string]string{".claude/.credentials.json": stored})
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected request under --no-refresh: %s %s", r.Method, r.URL)
+		}
+		return http.StatusUnauthorized, `{}`
+	})
+
+	_, err := Fetch(usage.WithoutRefresh(context.Background()))
+	if !errors.Is(err, usage.ErrNoRefresh) {
+		t.Fatalf("err = %v, want ErrNoRefresh", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json"))
+	if !bytes.Equal(after, []byte(stored)) {
+		t.Fatalf("stored login was rewritten:\n%s", after)
+	}
+}
+
+func TestPersistBareFilePreservesBareFormat(t *testing.T) {
+	home := writeHome(t, map[string]string{
+		".claude/.credentials.json": `{"accessToken":"old","refreshToken":"old-ref","expiresAt":1,"extra":"keep"}`,
+	})
+	o := &oauth{AccessToken: "new", RefreshToken: "new-ref", ExpiresAt: 2}
+	if err := persist(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["accessToken"] != "new" || m["extra"] != "keep" {
+		t.Fatalf("bare file persist = %s", raw)
+	}
+	if _, wrapped := m["claudeAiOauth"]; wrapped {
+		t.Fatalf("bare file was unexpectedly wrapped in claudeAiOauth: %s", raw)
+	}
+}
+
+func jsonInt(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestFetchNearExpiryFileUsesReadOnlyKeychainOn401(t *testing.T) {
+	soon := time.Now().Add(30 * time.Second).UnixMilli()
+	stored := `{"accessToken":"file","refreshToken":"old","expiresAt":` + jsonInt(soon) + `}`
+	home := writeHome(t, map[string]string{".claude/.credentials.json": stored})
+	readKeychainCredentials = func(context.Context) ([]byte, []byte, error) {
+		return []byte(`{"accessToken":"live","refreshToken":"keychain-refresh"}`), nil, nil
+	}
+	calls := 0
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		calls++
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer live" {
+			t.Fatal("expected only a usage request with the Keychain token")
+		}
+		return http.StatusUnauthorized, `{}`
+	})
+	_, err := Fetch(context.Background())
+	if !errors.Is(err, usage.ErrNoRefresh) || calls != 1 {
+		t.Fatalf("err = %v, calls = %d, want ErrNoRefresh after one request", err, calls)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, ".claude/.credentials.json")); err != nil || string(data) != stored {
+		t.Fatal("credentials file changed")
 	}
 }

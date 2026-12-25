@@ -3,10 +3,13 @@ package kimi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +114,59 @@ func TestLimitIDIgnoresTheLabel(t *testing.T) {
 	}
 	if id := limitID(0); id != "limit" {
 		t.Fatalf("id without a length = %q, want limit", id)
+	}
+}
+
+func TestFetchDoesNotDoubleRefreshAfterProactiveRefresh(t *testing.T) {
+	soon := time.Now().Add(30 * time.Second).Unix()
+	raw, _ := json.Marshal(map[string]any{
+		"access_token":  "old",
+		"refresh_token": "old-ref",
+		"expires_at":    soon,
+		"keep":          "yes",
+	})
+	path := storeLogin(t, string(raw))
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var refreshCalls int
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodPost {
+			refreshCalls++
+			return http.StatusOK, `{"access_token":"fresh","refresh_token":"new-ref","expires_in":3600}`
+		}
+		return http.StatusUnauthorized, `{"error":"rejected"}`
+	})
+
+	if _, err := Fetch(context.Background()); err == nil {
+		t.Fatal("Fetch succeeded on 401, want error")
+	}
+	if refreshCalls != 1 {
+		t.Fatalf("refreshCalls = %d, want 1 (refreshed guard must prevent second refresh)", refreshCalls)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %04o, want 0600", info.Mode().Perm())
+		}
+	}
+	after, _ := os.ReadFile(path)
+	if !strings.Contains(string(after), `"fresh"`) || !strings.Contains(string(after), `"keep": "yes"`) {
+		t.Fatalf("persisted file unexpected:\n%s", after)
+	}
+}
+
+func TestFetchRejectsNonHTTPSOverrides(t *testing.T) {
+	storeLogin(t, `{"access_token":"tok"}`)
+	t.Setenv("KIMI_BASE_URL", "http://evil.example.com/v1")
+	t.Setenv("KIMI_CODE_BASE_URL", "")
+	httpxtest.Refuse(t)
+
+	if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("err = %v, want https enforcement error", err)
 	}
 }

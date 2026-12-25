@@ -148,3 +148,16 @@ exit 1
 		t.Fatalf("err = %v, want NotConfigured", err)
 	}
 }
+
+func TestFetchRedactsCommandFailures(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	writeFakeKiro(t, dir, "kiro-cli", "echo private-output; exit 1")
+	for _, key := range []string{"", "test-key"} {
+		t.Setenv("KIRO_API_KEY", key)
+		_, err := Fetch(context.Background())
+		if err == nil || strings.Contains(err.Error(), "private-output") || !strings.Contains(err.Error(), "Kiro") {
+			t.Fatal("expected a Kiro command error without raw CLI output")
+		}
+	}
+}

@@ -9,8 +9,8 @@ import (
 	"github.com/McKean/aiquokka/internal/httpx/httpxtest"
 )
 
-// A failed refresh names every endpoint's answer in try order — endpoint,
-// status and body — not just the last.
+// A failed refresh names every endpoint's answer in try order — with only
+// sanitized HTTP status and allowlisted OAuth codes.
 func TestRefreshErrorNamesEachEndpoint(t *testing.T) {
 	original := refreshEndpoints
 	t.Cleanup(func() { refreshEndpoints = original })
@@ -38,9 +38,14 @@ func TestRefreshErrorNamesEachEndpoint(t *testing.T) {
 	case first > second:
 		t.Fatalf("endpoints out of try order: %v", err)
 	}
-	for _, want := range []string{"Bad Request", "Refresh token expired", "Not Found", "not_found"} {
+	for _, want := range []string{"HTTP 400", "invalid_grant", "HTTP 404"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error missing %q: %v", want, err)
+		}
+	}
+	for _, secret := range []string{"Refresh token expired", "not_found", "dead-refresh"} {
+		if strings.Contains(msg, secret) {
+			t.Fatal("refresh error exposed untrusted data")
 		}
 	}
 }

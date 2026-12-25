@@ -1,6 +1,12 @@
 package deepseek
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/McKean/aiquokka/internal/httpx/httpxtest"
+)
 
 func TestReportFromResponseSingleCurrency(t *testing.T) {
 	resp := &balanceResponse{
@@ -97,5 +103,15 @@ func TestBalanceWindowIDNamesTheCurrency(t *testing.T) {
 	}
 	if id := balanceID(""); id != "balance" {
 		t.Fatalf("balanceID without a currency = %q", id)
+	}
+}
+
+func TestFetchRejectsNonHTTPSBaseURL(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "sk-test")
+	t.Setenv("DEEPSEEK_BASE_URL", "http://evil.example.com")
+	httpxtest.Refuse(t)
+
+	if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("err = %v, want https enforcement error", err)
 	}
 }

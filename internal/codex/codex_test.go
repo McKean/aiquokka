@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -98,5 +100,52 @@ func TestIDTokenEmail(t *testing.T) {
 	}
 	if a := (&authFile{}).account(); a != nil {
 		t.Fatalf("a login with neither id nor email: account = %+v, want nil", a)
+	}
+}
+
+func TestRefreshPersistPreservesNestedTokenFieldsAndMode0600(t *testing.T) {
+	path := storeLogin(t, `{"auth_mode":"chatgpt","tokens":{"access_token":"old","refresh_token":"old-ref","account_id":"acc-1","unknown_nested":"keep-nested"},"unknown_top":true}`)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls int
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodPost {
+			return http.StatusOK, `{"access_token":"new-tok","refresh_token":"new-ref"}`
+		}
+		calls++
+		if calls == 1 {
+			return http.StatusUnauthorized, `{}`
+		}
+		return http.StatusOK, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":5,"limit_window_seconds":18000}}}`
+	})
+
+	if _, err := Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %04o, want 0600", info.Mode().Perm())
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["unknown_top"] != true {
+		t.Fatalf("top-level field lost: %s", data)
+	}
+	toks, _ := saved["tokens"].(map[string]any)
+	if toks["access_token"] != "new-tok" || toks["refresh_token"] != "new-ref" || toks["unknown_nested"] != "keep-nested" {
+		t.Fatalf("nested token fields not preserved: %s", data)
 	}
 }

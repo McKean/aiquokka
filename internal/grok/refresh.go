@@ -3,14 +3,15 @@ package grok
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/McKean/aiquokka/internal/credfile"
 	"github.com/McKean/aiquokka/internal/httpx"
 	"github.com/McKean/aiquokka/internal/usage"
 )
@@ -46,28 +47,18 @@ func refresh(ctx context.Context, a *account, storeKey string) error {
 		"refresh_token": {a.RefreshToken},
 		"client_id":     {a.OIDCClientID},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tokenEndpoint(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
 
-	resp, err := httpx.Client.Do(req)
+	var tr tokenResponse
+	_, err := httpx.DoJSON(ctx, http.MethodPost, a.tokenEndpoint(), []byte(form.Encode()), &tr, func(r *http.Request) {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Accept", "application/json")
+	})
 	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if strings.Contains(string(body), "invalid_grant") {
+		var se *httpx.StatusError
+		if errors.As(err, &se) && se.ErrorCode == "invalid_grant" {
 			return fmt.Errorf("Grok refresh token is no longer valid — run `grok` to re-login")
 		}
-		return fmt.Errorf("refreshing Grok token: %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	var tr tokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
-		return err
+		return fmt.Errorf("refreshing Grok token: %w", err)
 	}
 	if tr.AccessToken == "" {
 		return fmt.Errorf("Grok refresh returned no access token")
@@ -93,31 +84,32 @@ func persist(a *account, storeKey string) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var raw map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	entry, ok := raw[storeKey]
-	if !ok {
-		return fmt.Errorf("account key %q vanished from auth.json", storeKey)
-	}
-	set := func(k string, v any) {
-		if b, err := json.Marshal(v); err == nil {
-			entry[k] = b
+	return credfile.UpdateJSONLocked(path, func(raw map[string]json.RawMessage) error {
+		entryRaw, ok := raw[storeKey]
+		if !ok {
+			return fmt.Errorf("account key %q vanished from auth.json", storeKey)
 		}
-	}
-	set("key", a.Key)
-	set("refresh_token", a.RefreshToken)
-	set("expires_at", a.ExpiresAt)
-	raw[storeKey] = entry
-
-	out, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, out, 0o600)
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(entryRaw, &entry); err != nil {
+			return err
+		}
+		if entry == nil {
+			return fmt.Errorf("account key %q is not a JSON object", storeKey)
+		}
+		if err := credfile.SetJSON(entry, "key", a.Key); err != nil {
+			return err
+		}
+		if err := credfile.SetJSON(entry, "refresh_token", a.RefreshToken); err != nil {
+			return err
+		}
+		if err := credfile.SetJSON(entry, "expires_at", a.ExpiresAt); err != nil {
+			return err
+		}
+		updated, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		raw[storeKey] = updated
+		return nil
+	})
 }

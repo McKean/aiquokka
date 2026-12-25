@@ -2,9 +2,6 @@ package grok
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -42,6 +39,15 @@ type userResponse struct {
 	HasGrokCodeAccess bool   `json:"hasGrokCodeAccess"`
 }
 
+// tokenState coordinates one refresh attempt across Fetch's concurrent calls.
+type tokenState struct {
+	mu         sync.Mutex
+	acc        *account
+	storeKey   string
+	refreshed  bool
+	refreshErr error
+}
+
 // Fetch reports Grok's usage-limit window (weekly for subscription accounts)
 // plus the subscription tier.
 func Fetch(ctx context.Context) (*usage.Report, error) {
@@ -49,10 +55,12 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	state := &tokenState{acc: acc, storeKey: storeKey}
 	if acc.expired(time.Now()) {
 		if err := refresh(ctx, acc, storeKey); err != nil {
 			return nil, err
 		}
+		state.refreshed = true
 	}
 
 	report := &usage.Report{Provider: "Grok", Account: usage.NewAccount(acc.UserID, acc.Email)}
@@ -64,9 +72,9 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	userDone := make(chan struct{})
 	go func() {
 		defer close(userDone)
-		u, userErr = getUser(ctx, acc, storeKey)
+		u, userErr = getUser(ctx, state)
 	}()
-	bill, err := getBilling(ctx, acc, storeKey)
+	bill, err := getBilling(ctx, state)
 	<-userDone
 
 	// Subscription tier + Grok Code access (best-effort; don't fail the whole
@@ -147,33 +155,29 @@ func periodLabel(t string) string {
 }
 
 // getBilling calls /billing?format=credits, refreshing/retrying once on 401/403.
-func getBilling(ctx context.Context, acc *account, storeKey string) (*billingResponse, error) {
+func getBilling(ctx context.Context, state *tokenState) (*billingResponse, error) {
 	var out billingResponse
-	if err := authedGet(ctx, acc, storeKey, "/billing?format=credits", &out); err != nil {
+	if err := authedGet(ctx, state, "/billing?format=credits", &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 // getUser calls /user?include=subscription with the same retry behavior.
-func getUser(ctx context.Context, acc *account, storeKey string) (*userResponse, error) {
+func getUser(ctx context.Context, state *tokenState) (*userResponse, error) {
 	var out userResponse
-	if err := authedGet(ctx, acc, storeKey, "/user?include=subscription", &out); err != nil {
+	if err := authedGet(ctx, state, "/user?include=subscription", &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// accMu guards the account's token fields: Fetch's two calls share one account
-// and either may refresh it.
-var accMu sync.Mutex
-
 // authedGet performs a bearer GET, refreshing the token and retrying once on a
 // 401/403.
-func authedGet(ctx context.Context, acc *account, storeKey, path string, out any) error {
-	accMu.Lock()
-	key := acc.Key
-	accMu.Unlock()
+func authedGet(ctx context.Context, state *tokenState, path string, out any) error {
+	state.mu.Lock()
+	key := state.acc.Key
+	state.mu.Unlock()
 
 	status, err := doGet(ctx, key, path, out)
 	if err == nil {
@@ -183,47 +187,35 @@ func authedGet(ctx context.Context, acc *account, storeKey, path string, out any
 		return err
 	}
 
-	accMu.Lock()
-	if acc.RefreshToken == "" {
-		accMu.Unlock()
+	state.mu.Lock()
+	if state.acc.RefreshToken == "" {
+		state.mu.Unlock()
 		return err
 	}
-	// A refresh token is good for one exchange: when the other call was
-	// rejected too and has refreshed already, retry with its token.
-	if acc.Key == key {
-		if rerr := refresh(ctx, acc, storeKey); rerr != nil {
-			accMu.Unlock()
-			return rerr
-		}
+	// A refresh token is good for one exchange: attempt at most one refresh per
+	// Fetch, reusing its result (or error) for the sibling call.
+	if !state.refreshed {
+		state.refreshed = true
+		state.refreshErr = refresh(ctx, state.acc, state.storeKey)
 	}
-	key = acc.Key
-	accMu.Unlock()
+	if state.refreshErr != nil {
+		rerr := state.refreshErr
+		state.mu.Unlock()
+		return rerr
+	}
+	newKey := state.acc.Key
+	state.mu.Unlock()
 
-	_, err = doGet(ctx, key, path, out)
+	if newKey == key {
+		return err
+	}
+	_, err = doGet(ctx, newKey, path, out)
 	return err
 }
 
 func doGet(ctx context.Context, bearer, path string, out any) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL()+path, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	if out != nil {
-		if err := json.Unmarshal(body, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("decoding %s: %w", path, err)
-		}
-	}
-	return resp.StatusCode, nil
+	return httpx.DoJSON(ctx, http.MethodGet, baseURL()+path, nil, out, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		r.Header.Set("Accept", "application/json")
+	})
 }

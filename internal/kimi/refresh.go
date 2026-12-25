@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
+	"github.com/McKean/aiquokka/internal/credfile"
 	"github.com/McKean/aiquokka/internal/httpx"
 	"github.com/McKean/aiquokka/internal/usage"
 )
@@ -50,26 +49,14 @@ func refresh(ctx context.Context, c *credentials) error {
 		"refresh_token": {c.refreshToken},
 		"client_id":     {clientID()},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("refreshing Kimi token: %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
 
 	var out oauthFile
-	if err := json.Unmarshal(body, &out); err != nil {
-		return err
+	_, err := httpx.DoJSON(ctx, http.MethodPost, tokenEndpoint(), []byte(form.Encode()), &out, func(r *http.Request) {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Accept", "application/json")
+	})
+	if err != nil {
+		return fmt.Errorf("refreshing Kimi token: %w", err)
 	}
 	if out.AccessToken == "" {
 		return fmt.Errorf("Kimi refresh returned no access token")
@@ -94,35 +81,31 @@ func (c *credentials) persist(out oauthFile) error {
 	if c.file == "" {
 		return nil
 	}
-	data, err := os.ReadFile(c.file)
-	if err != nil {
-		return err
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	set := func(key string, v any) {
-		if b, err := json.Marshal(v); err == nil {
-			raw[key] = b
+	return credfile.UpdateJSONLocked(c.file, func(raw map[string]json.RawMessage) error {
+		if err := credfile.SetJSON(raw, "access_token", c.bearer); err != nil {
+			return err
 		}
-	}
-	set("access_token", c.bearer)
-	set("refresh_token", c.refreshToken)
-	set("expires_at", c.expiresAt)
-	if out.ExpiresIn > 0 {
-		set("expires_in", out.ExpiresIn)
-	}
-	if out.TokenType != "" {
-		set("token_type", out.TokenType)
-	}
-	if out.Scope != "" {
-		set("scope", out.Scope)
-	}
-
-	merged, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(c.file, merged, 0o600)
+		if err := credfile.SetJSON(raw, "refresh_token", c.refreshToken); err != nil {
+			return err
+		}
+		if err := credfile.SetJSON(raw, "expires_at", c.expiresAt); err != nil {
+			return err
+		}
+		if out.ExpiresIn > 0 {
+			if err := credfile.SetJSON(raw, "expires_in", out.ExpiresIn); err != nil {
+				return err
+			}
+		}
+		if out.TokenType != "" {
+			if err := credfile.SetJSON(raw, "token_type", out.TokenType); err != nil {
+				return err
+			}
+		}
+		if out.Scope != "" {
+			if err := credfile.SetJSON(raw, "scope", out.Scope); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
