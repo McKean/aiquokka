@@ -80,7 +80,7 @@ func newRootCmd() *cobra.Command {
   aiquokka copilot  copilot chat/completions limits
   aiquokka deepseek  account balance
   aiquokka kiro     Kiro CLI monthly credits and overage status
-  aiquokka agy      daily antigravity limits
+  aiquokka agy      Antigravity quota windows
   aiquokka zai      Z.ai usage bundles and cash balance
   aiquokka muse     Muse 5-hour and weekly limits
 
@@ -96,7 +96,7 @@ func newRootCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&yamlOut, "yaml", false, "emit raw YAML instead of rendered output")
 	root.PersistentFlags().BoolVar(&yamlOut, "yml", false, "alias for --yaml")
 	root.PersistentFlags().BoolVarP(&watch, "watch", "w", false, "refresh every 60s (r refresh, q close)")
-	root.PersistentFlags().BoolVar(&noRefresh, "no-refresh", false, "never renew an expired token or write a stored login; report the provider as not known instead")
+	root.PersistentFlags().BoolVar(&noRefresh, "no-refresh", false, "prevent aiquokka from renewing or writing logins (Kiro and agy manage their own)")
 	root.MarkFlagsMutuallyExclusive("json", "yaml")
 	root.MarkFlagsMutuallyExclusive("json", "yml")
 
