@@ -77,7 +77,7 @@ aiquokka grok      # weekly usage limit + subscription tier
 aiquokka copilot   # copilot chat/completions limits
 aiquokka deepseek  # account balance (remaining money)
 aiquokka kiro      # Kiro CLI monthly credits and overage status
-aiquokka agy       # daily antigravity limits
+aiquokka agy       # Antigravity quota windows
 aiquokka zai       # Z.ai usage bundles and cash balance
 aiquokka muse      # Muse 5-hour and weekly limits
 
@@ -222,7 +222,7 @@ Per window:
 | `copilot` | `premium_interactions`, `chat`, `completions` |
 | `deepseek` | `balance/<currency>`, e.g. `balance/cny` |
 | `kiro` | `credits` |
-| `agy` | `<group>/<bucket>` from agy's names, e.g. `gemini-3-pro/weekly` |
+| `agy` | `<group>/<bucket>` from agy's names, e.g. `gemini-models/weekly-limit-remaining` |
 | `zai` | `bundle/<model>`, e.g. `bundle/glm-5.3`, and `cash` |
 | `muse` | `5h` (rolling session window) and `weekly` |
 
@@ -236,9 +236,8 @@ it. No token or key is ever printed.
 | `codex` | `id` (the ChatGPT account id), `email` (from the stored id token) |
 | `grok` | `id`, `email` |
 | `copilot` | `id` (the GitHub login) |
-| `agy` | `email` from the `agy` keyring item or `~/.gemini/antigravity-cli/antigravity-oauth-token` |
 | `kimi`, `deepseek`, `zai` | left out: the stored token or API key names no account |
-| `kiro` | left out: the login stays with that CLI, aiquokka never reads it |
+| `kiro`, `agy` | Omitted because each CLI manages its own login |
 | `muse` | left out: identity fields in the quota response are discarded |
 
 #### Asking without touching a login
@@ -263,8 +262,8 @@ $ aiquokka --json --no-refresh
 }
 ```
 
-`kiro` is answered by its own CLI, which renews its own login
-as it sees fit; `--no-refresh` does not reach into it. `muse` only reads
+Kiro and Antigravity use their own CLIs, which may renew their logins
+even with `--no-refresh`. `muse` only reads
 its login and has no refresh step, so `--no-refresh` is a no-op for it.
 
 #### Exit codes
@@ -306,14 +305,12 @@ machine and queries the same usage endpoint that CLI uses.
 | `copilot`| `~/.config/github-copilot/{apps,hosts}.json` | `api.github.com/copilot_internal/user` |
 | `deepseek` | `$DEEPSEEK_API_KEY` | `api.deepseek.com/user/balance` |
 | `kiro`   | Kiro CLI credential store (via `kiro-cli /usage`) | `q.<region>.amazonaws.com/getUsageLimits` |
-| `agy`    | `agy` OS keyring item (`gemini` / `antigravity`), falling back to `~/.gemini/antigravity-cli/antigravity-oauth-token` (or `$ANTIGRAVITY_TOKEN_PATH`) | `daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist`, `v1internal:retrieveUserQuotaSummary` |
+| `agy`    | Managed by the installed Antigravity CLI | `agy usage --json` |
 | `zai`    | `$ZAI_API_KEY`, or the zai provider in `~/.pi/agent/models.json` | `api.z.ai/api/biz/tokenAccounts/list/my`, `api.z.ai/api/biz/account/query-customer-account-report` |
 | `muse`   | `~/.config/muse/auth.json` device login (or `$MUSE_AUTH_PATH`); on macOS, where the token is not in that file, the Muse CLI itself | `api.meta.ai/muse-code/key` (the CLI's own key-mint call), or `muse serve` (`usage/read`) |
 
-Every provider that uses a short-lived OAuth access token (all except the
-static API-key providers Kimi and DeepSeek, plus Muse, whose device login
-offers no refresh) **refreshes automatically** when
-the token has expired and writes the new token back to the credential file.
+For OAuth tokens that aiquokka manages directly, it **refreshes automatically**
+on expiry and writes the new token back to the credential file.
 Pass `--no-refresh` to forbid both (see
 [Asking without touching a login](#asking-without-touching-a-login)).
 
@@ -347,7 +344,7 @@ Per-provider notes:
 - **Copilot** fetches usage across Chat, Completions, and Premium Interactions based on the IDE or GitHub CLI stored credential.
 - **DeepSeek** reads `DEEPSEEK_API_KEY` (sk-…) and reports the account balance. The balance is money, not a usage limit, so the bar is full while any balance remains and empties at zero — the amount is the number that matters. The granted and topped-up portions are shown beneath it.
 - **Kiro** runs the installed CLI’s built-in `/usage` command non-interactively, so Kiro retains ownership of credentials and token refresh. It reports monthly credits, plan, reset date, and overage status.
-- **Antigravity** reads the OAuth token stored by `agy` in the OS keyring (`gemini` / `antigravity`) or `~/.gemini/antigravity-cli/antigravity-oauth-token` (override with `ANTIGRAVITY_TOKEN_PATH`), refreshes expired tokens via Google's OAuth token endpoint using the OAuth client extracted from the installed `agy` binary (cached per binary mtime/size, or set `ANTIGRAVITY_CLIENT_ID` / `ANTIGRAVITY_CLIENT_SECRET`, unless `--no-refresh` is set), and queries CloudCode (`loadCodeAssist` + `retrieveUserQuotaSummary`) for tier, account email, and enabled quota windows.
+- **Antigravity** requires a signed-in `agy` on `PATH` and runs `agy usage --json`. Older versions without the usage subcommand use `agy -p /usage --output-format json`. The report shows enabled quota windows under `Usage`.
 - **Z.ai** reports the prepaid usage bundles (resource packages) as used/total token bars plus the pay-as-you-go cash balance. Bundles are model-specific — a bundle for `glm-5.3` stays untouched while requests to `glm-5.3-flash` burn cash — so check the "Applies to" fact if your cash drains faster than expected. The key is the Zhipu `{id}.{secret}` form; it is turned into a signed JWT locally. On the China platform, set `ZAI_BASE_URL=https://open.bigmodel.cn/api` (balance is then shown as CNY).
 - **Muse** reports the subscription's rolling 5-hour and weekly windows. Where the `muse login` device token is inline in `~/.config/muse/auth.json` (override with `MUSE_AUTH_PATH`), as on Linux, they come from the CLI's own key-mint call. `META_API_KEY` and dashboard keys cannot read quota, so they are not used. Meta omits the usage block while the 5-hour window is idle, which shows as "idle" rather than 0%; an inactive subscription or a missing payment method is reported as such. The endpoint is rate-limited, so one read is reused for five minutes. The minted key and every identity field are discarded, and the login is never written. On macOS the CLI keeps the token in its own Keychain item, which aiquokka does not read: it starts `muse serve --no-session-log`, asks it for `usage/read`, and ends it, waiting 15 seconds at most (`AIQUOKKA_MUSE_CLI_TIMEOUT` overrides the wait, e.g. `AIQUOKKA_MUSE_CLI_TIMEOUT=30s`). The host is slow to start — a few seconds, more under load — and stays silent until it answers, so a timeout names how long was waited and the last line the CLI wrote to stderr. That needs `muse` on `PATH` and raises no Keychain dialog. The CLI answers with the usage it last observed; when it has observed none, aiquokka prints "no usage windows reported" with the enable steps below. The plan shown this way is the tier's id, not its display name.
 
