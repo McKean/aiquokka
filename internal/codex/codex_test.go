@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -98,5 +99,38 @@ func TestIDTokenEmail(t *testing.T) {
 	}
 	if a := (&authFile{}).account(); a != nil {
 		t.Fatalf("a login with neither id nor email: account = %+v, want nil", a)
+	}
+}
+
+func TestFetchRejectsMalformedEnvelopeClampsAndGuardsEpoch(t *testing.T) {
+	storeLogin(t, `{"tokens":{"access_token":"tok","account_id":"acc-1"}}`)
+	httpxtest.Stub(t, func(*http.Request) (int, string) {
+		return http.StatusOK, `{}`
+	})
+	if _, err := Fetch(context.Background()); err == nil {
+		t.Fatal("Fetch succeeded on empty envelope, want error")
+	}
+
+	httpxtest.Stub(t, func(*http.Request) (int, string) {
+		return http.StatusOK, `{"plan_type":"plus","rate_limit":{
+			"primary_window":{"used_percent":140,"limit_window_seconds":-60,"reset_at":1790000000000},
+			"secondary_window":{"used_percent":-10,"limit_window_seconds":18000}
+		}}`
+	})
+	report, err := Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Windows) != 2 {
+		t.Fatalf("windows = %+v", report.Windows)
+	}
+	if *report.Windows[0].UsedPercent != 100 || !report.Windows[0].ResetsAt.IsZero() || report.Windows[0].Label != "window" {
+		t.Fatalf("primary = %+v", report.Windows[0])
+	}
+	if *report.Windows[1].UsedPercent != 0 {
+		t.Fatalf("secondary = %+v", report.Windows[1])
+	}
+	if _, err := json.Marshal(report); err != nil {
+		t.Fatalf("json.Marshal(report) failed: %v", err)
 	}
 }

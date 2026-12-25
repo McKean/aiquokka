@@ -227,3 +227,49 @@ func TestFetchRefreshesOnceWhenBothCallsAreRejected(t *testing.T) {
 		t.Fatalf("refreshed token not stored: %s", data)
 	}
 }
+
+func TestLoadAccountDeterministicOrder(t *testing.T) {
+	storeLogin(t, `{
+		"https://auth.x.ai::zeta":{"key":"tok-z","user_id":"z"},
+		"https://auth.x.ai::alpha":{"key":"tok-a","user_id":"a"},
+		"https://auth.x.ai::mid":{"key":"tok-m","user_id":"m"}
+	}`)
+	for range 20 {
+		acc, key, err := loadAccount()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key != "https://auth.x.ai::alpha" || acc.UserID != "a" {
+			t.Fatalf("loadAccount() = (%q, %+v), want sorted first key alpha", key, acc)
+		}
+	}
+}
+
+func TestFetchRejectsMalformedEnvelopeAndClampsPercent(t *testing.T) {
+	storeLogin(t, `{"https://auth.x.ai::u":{"key":"tok"}}`)
+	for _, body := range []string{`{}`, `{"config":{}}`, `{"config":{"currentPeriod":{}}}`} {
+		httpxtest.Stub(t, func(r *http.Request) (int, string) {
+			if strings.HasPrefix(r.URL.Path, "/v1/user") {
+				return http.StatusOK, `{"subscriptionTier":"XPremium"}`
+			}
+			return http.StatusOK, body
+		})
+		if _, err := Fetch(context.Background()); err == nil {
+			t.Errorf("Fetch succeeded on malformed billing body %s, want error", body)
+		}
+	}
+
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if strings.HasPrefix(r.URL.Path, "/v1/user") {
+			return http.StatusOK, `{"subscriptionTier":"XPremium"}`
+		}
+		return http.StatusOK, `{"config":{"creditUsagePercent":145,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}}}`
+	})
+	report, err := Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Windows) != 1 || *report.Windows[0].UsedPercent != 100 {
+		t.Fatalf("clamped window = %+v, want 100", report.Windows)
+	}
+}

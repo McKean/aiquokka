@@ -130,6 +130,9 @@ func getBundles(ctx context.Context, jwt string) ([]bundle, error) {
 	if err := get(ctx, jwt, "/biz/tokenAccounts/list/my", &out); err != nil {
 		return nil, err
 	}
+	if out.Rows == nil {
+		return nil, fmt.Errorf("Z.ai bundles response had unexpected shape")
+	}
 	return out.Rows, nil
 }
 

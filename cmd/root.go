@@ -28,8 +28,8 @@ var allProviders = []provider{
 	{name: "Copilot", fetch: copilot.Fetch},
 	{name: "DeepSeek", fetch: deepseek.Fetch},
 	{name: "Kiro", fetch: kiro.Fetch},
-	{name: "Antigravity", fetch: antigravity.Fetch},
-	{name: "Z.ai", fetch: zai.Fetch},
+	{name: "Antigravity", aliases: []string{"agy"}, fetch: antigravity.Fetch},
+	{name: "Z.ai", aliases: []string{"zai"}, fetch: zai.Fetch},
 	{name: "Muse", fetch: muse.Fetch},
 }
 

@@ -2,6 +2,8 @@ package claude
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"net/http"
 	"time"
 
@@ -70,6 +72,9 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 			report.Windows = append(report.Windows, *w)
 		}
 	}
+	if len(report.Windows) == 0 {
+		return nil, fmt.Errorf("Claude usage response contained no recognized quota windows")
+	}
 	return report, nil
 }
 
@@ -89,11 +94,12 @@ func plan(o *oauth) string {
 // when the account does not have that limit.
 func (resp *usageResponse) window(kind, label string, d time.Duration) *usage.Window {
 	for _, l := range resp.Limits {
-		if l.Kind != kind || l.Percent == nil {
+		if l.Kind != kind || l.Percent == nil || math.IsNaN(*l.Percent) || math.IsInf(*l.Percent, 0) {
 			continue
 		}
+		pct := usage.ClampPercent(*l.Percent)
 		// The endpoint's own kind is the ID: it outlives a reworded label.
-		out := usage.Window{ID: kind, Label: label, UsedPercent: l.Percent, Duration: d}
+		out := usage.Window{ID: kind, Label: label, UsedPercent: &pct, Duration: d}
 		if kind == "weekly_scoped" {
 			// The endpoint names no model; the scoped window counts for
 			// Fable alone.

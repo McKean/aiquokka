@@ -13,21 +13,42 @@ import (
 
 func TestWindowJSONCarriesIDAndLength(t *testing.T) {
 	used := 24.0
-	w := Window{
+	resets := time.Date(2026, 10, 7, 19, 0, 0, 0, time.UTC)
+	r := Report{
+		Provider:    "Claude",
+		EvaluatedAt: resets.Add(-5 * time.Hour / 2),
+		Windows: []Window{{
+			ID:          "session",
+			Label:       "5h",
+			UsedPercent: &used,
+			ResetsAt:    resets,
+			Duration:    5 * time.Hour,
+		}},
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"provider":"Claude","windows":[{"id":"session","label":"5h","used_percent":24,"resets_at":"2026-10-07T19:00:00Z","duration_seconds":18000,"target_percent":50}]}`
+	if string(data) != want {
+		t.Fatalf("JSON = %s\nwant   %s", data, want)
+	}
+
+	// Expired window (now > ResetsAt) omits target_percent.
+	expired := Window{
 		ID:          "session",
 		Label:       "5h",
 		UsedPercent: &used,
 		ResetsAt:    time.Date(2000, 10, 7, 19, 0, 0, 0, time.UTC),
 		Duration:    5 * time.Hour,
 	}
-	data, err := json.Marshal(w)
+	expData, err := json.Marshal(expired)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The reset is long past, so the whole window has elapsed: target 90.
-	want := `{"id":"session","label":"5h","used_percent":24,"resets_at":"2000-10-07T19:00:00Z","duration_seconds":18000,"target_percent":90}`
-	if string(data) != want {
-		t.Fatalf("JSON = %s\nwant   %s", data, want)
+	wantExp := `{"id":"session","label":"5h","used_percent":24,"resets_at":"2000-10-07T19:00:00Z","duration_seconds":18000}`
+	if string(expData) != wantExp {
+		t.Fatalf("expired JSON = %s\nwant           %s", expData, wantExp)
 	}
 }
 
@@ -44,9 +65,13 @@ func TestTargetPercent(t *testing.T) {
 	if got, ok := w.TargetPercent(resets.Add(-dur / 2)); !ok || got != 50 {
 		t.Errorf("middle = %v, %v; want 50, true", got, ok)
 	}
-	// Past the reset: clamped to 90.
-	if got, ok := w.TargetPercent(resets.Add(time.Hour)); !ok || got != 90 {
-		t.Errorf("past reset = %v, %v; want 90, true", got, ok)
+	// Exact reset instant: still within window, ceiling 90.
+	if got, ok := w.TargetPercent(resets); !ok || got != 90 {
+		t.Errorf("at reset = %v, %v; want 90, true", got, ok)
+	}
+	// Past the reset (expired window): omitted.
+	if got, ok := w.TargetPercent(resets.Add(time.Nanosecond)); ok {
+		t.Errorf("past reset = %v, %v; want omitted (false)", got, ok)
 	}
 	// Before the window starts: clamped to 10.
 	if got, ok := w.TargetPercent(resets.Add(-2 * dur)); !ok || got != 10 {
@@ -59,6 +84,64 @@ func TestTargetPercent(t *testing.T) {
 	// Missing reset: no target either.
 	if _, ok := (Window{Duration: dur}).TargetPercent(resets); ok {
 		t.Error("missing resets_at must have no target")
+	}
+}
+
+func TestReportEvaluatedAtDeterministicJSONAndYAML(t *testing.T) {
+	used := 20.0
+	resets := time.Date(2026, 10, 7, 19, 0, 0, 0, time.UTC)
+	r := Report{
+		Provider:    "Claude",
+		EvaluatedAt: resets.Add(-2 * time.Hour),
+		Windows: []Window{
+			{ID: "session", Label: "5h", UsedPercent: &used, ResetsAt: resets, Duration: 5 * time.Hour},
+			{ID: "expired", Label: "Expired", UsedPercent: &used, ResetsAt: resets.Add(-3 * time.Hour), Duration: 5 * time.Hour},
+		},
+	}
+
+	j1, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(j1) != string(j2) {
+		t.Fatalf("JSON not deterministic:\n%s\nvs\n%s", j1, j2)
+	}
+	if !strings.Contains(string(j1), `"target_percent":58`) {
+		t.Fatalf("expected target_percent 58 in %s", j1)
+	}
+	if strings.Count(string(j1), `"target_percent"`) != 1 {
+		t.Fatalf("expired window must omit target_percent: %s", j1)
+	}
+
+	y1, err := yaml.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y2, err := yaml.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(y1) != string(y2) {
+		t.Fatalf("YAML not deterministic:\n%s\nvs\n%s", y1, y2)
+	}
+	if !strings.Contains(string(y1), "target_percent: 58") || strings.Count(string(y1), "target_percent:") != 1 {
+		t.Fatalf("unexpected YAML target_percent:\n%s", y1)
+	}
+}
+
+func TestClampPercent(t *testing.T) {
+	if got := ClampPercent(-12.5); got != 0 {
+		t.Errorf("ClampPercent(-12.5) = %v, want 0", got)
+	}
+	if got := ClampPercent(42.5); got != 42.5 {
+		t.Errorf("ClampPercent(42.5) = %v, want 42.5", got)
+	}
+	if got := ClampPercent(150); got != 100 {
+		t.Errorf("ClampPercent(150) = %v, want 100", got)
 	}
 }
 
