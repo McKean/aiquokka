@@ -308,6 +308,12 @@ func TestFetchReusesMintWithinTTL(t *testing.T) {
 	if m.hits != 1 {
 		t.Fatalf("endpoint hits = %d, want 1 (cached)", m.hits)
 	}
+	mintMu.Lock()
+	cached := mintCached
+	mintMu.Unlock()
+	if cached == nil || cached.SubsTierName != "Muse Code Power Usage" {
+		t.Fatalf("mintCached = %+v, want parsed mintResponse cached", cached)
+	}
 }
 
 func TestFetchRejectedLogin(t *testing.T) {

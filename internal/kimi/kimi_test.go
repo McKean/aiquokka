@@ -1,8 +1,13 @@
 package kimi
 
 import (
+	"context"
 	"math"
+	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/McKean/aiquokka/internal/httpx/httpxtest"
 )
 
 func TestToWindowSetsPercentageAndKeepsCounts(t *testing.T) {
@@ -31,5 +36,25 @@ func TestToWindowDerivesPercentageFromRemaining(t *testing.T) {
 	}
 	if w.UsedPercent == nil || math.Abs(*w.UsedPercent-15) > 0.000001 {
 		t.Fatalf("UsedPercent = %v, want 15", w.UsedPercent)
+	}
+}
+
+func TestFetchMalformedUsageUsedOmitsResponseValue(t *testing.T) {
+	storeLogin(t, `{"access_token":"tok"}`)
+	const marker = "KIMI_SECRET_MARKER_900K"
+	huge := marker + strings.Repeat("a", 900_000)
+	httpxtest.Stub(t, func(*http.Request) (int, string) {
+		return http.StatusOK, `{"usage":{"used":"` + huge + `","limit":"100"}}`
+	})
+
+	_, err := Fetch(context.Background())
+	if err == nil {
+		t.Fatal("Fetch succeeded on malformed usage.used, want decode error")
+	}
+	if len(err.Error()) > 256 {
+		t.Fatalf("Fetch error not bounded: len=%d", len(err.Error()))
+	}
+	if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "aaaaaa") {
+		t.Fatalf("Fetch error leaked malformed usage.used value: %q", err.Error())
 	}
 }

@@ -178,8 +178,58 @@ func TestFetchErrorsOfTheTwoCalls(t *testing.T) {
 	}
 
 	failing = "/v1/billing"
-	if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "down") {
-		t.Fatalf("err = %v, want the billing call's error", err)
+	_, err = Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("err = %v, want HTTP 500 from billing call", err)
+	}
+	if strings.Contains(err.Error(), "down") {
+		t.Fatalf("err = %q, must not leak raw HTTP error body", err)
+	}
+}
+
+func TestFetchRejectsNonHTTPSOverridesAndOIDCIssuer(t *testing.T) {
+	t.Run("non-https proxy base URL", func(t *testing.T) {
+		storeLogin(t, `{"https://auth.x.ai::u":{"key":"tok"}}`)
+		t.Setenv("GROK_CLI_CHAT_PROXY_BASE_URL", "http://evil.example.com/v1")
+		httpxtest.Refuse(t)
+
+		if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+			t.Fatalf("err = %v, want https enforcement error", err)
+		}
+	})
+
+	t.Run("non-https OIDC issuer", func(t *testing.T) {
+		storeLogin(t, `{"https://auth.x.ai::u":{"key":"old","refresh_token":"ref","oidc_client_id":"c","oidc_issuer":"http://evil.example.com","expires_at":"2020-01-01T00:00:00Z"}}`)
+		httpxtest.Refuse(t)
+
+		if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+			t.Fatalf("err = %v, want https enforcement error", err)
+		}
+	})
+}
+
+func TestFetchDoesNotDoubleRefreshWhenBothCallsFailRefresh(t *testing.T) {
+	storeLogin(t, `{"https://auth.x.ai::u":{"key":"old","refresh_token":"old-refresh","oidc_client_id":"c"}}`)
+	together := meet(2)
+	var refreshes atomic.Int32
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodPost {
+			refreshes.Add(1)
+			return http.StatusBadRequest, `{"error":"invalid_grant","error_description":"secret-detail"}`
+		}
+		together()
+		return http.StatusUnauthorized, `{}`
+	})
+
+	_, err := Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "re-login") {
+		t.Fatalf("err = %v, want invalid_grant re-login error", err)
+	}
+	if strings.Contains(err.Error(), "secret-detail") {
+		t.Fatalf("err leaked raw error description: %q", err.Error())
+	}
+	if n := refreshes.Load(); n != 1 {
+		t.Fatalf("refreshed %d times on shared failure, want 1", n)
 	}
 }
 

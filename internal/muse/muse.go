@@ -1,12 +1,10 @@
 package muse
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -75,7 +73,7 @@ const mintTTL = 5 * time.Minute
 
 var (
 	mintMu     sync.Mutex
-	mintBody   []byte
+	mintCached *mintResponse
 	mintToken  [32]byte
 	mintExpiry time.Time
 )
@@ -84,54 +82,43 @@ var (
 func resetMintCache() {
 	mintMu.Lock()
 	defer mintMu.Unlock()
-	mintBody, mintExpiry = nil, time.Time{}
+	mintCached, mintExpiry = nil, time.Time{}
 }
 
 // mint POSTs the device login to the key endpoint and parses the quota block,
-// reusing a fresh cached response for the same token.
+// reusing a fresh cached parsed response (never the raw mint body or minted
+// key) for the same token.
 func mint(ctx context.Context, token string) (*mintResponse, error) {
 	sum := sha256.Sum256([]byte(token))
 	mintMu.Lock()
-	if time.Now().Before(mintExpiry) && mintBody != nil && mintToken == sum {
-		body := mintBody
+	if time.Now().Before(mintExpiry) && mintCached != nil && mintToken == sum {
+		cached := mintCached
 		mintMu.Unlock()
-		return parseMint(body)
+		return cached, nil
 	}
 	mintMu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, keyEndpoint, bytes.NewReader([]byte("{}")))
+	var parsed mintResponse
+	status, err := httpx.DoJSON(ctx, http.MethodPost, keyEndpoint, []byte("{}"), &parsed, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("X-Api-Version", "1.0.0")
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("User-Agent", "aiquokka")
+	})
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Api-Version", "1.0.0")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "aiquokka")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	// The response body can carry the minted key and account identity, so it
-	// never appears in an error.
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("Muse login was rejected (%s) — run `muse login` again (API keys cannot read quota)", resp.Status)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("POST %s: %s", keyEndpoint, resp.Status)
-	}
-	parsed, err := parseMint(body)
-	if err != nil {
+		// The response body can carry the minted key and account identity, so
+		// httpx.DoJSON never includes it in an error.
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, fmt.Errorf("Muse login was rejected (HTTP %d) — run `muse login` again (API keys cannot read quota)", status)
+		}
 		return nil, err
 	}
 
 	mintMu.Lock()
-	mintBody, mintToken, mintExpiry = body, sum, time.Now().Add(mintTTL)
+	mintCached, mintToken, mintExpiry = &parsed, sum, time.Now().Add(mintTTL)
 	mintMu.Unlock()
-	return parsed, nil
+	return &parsed, nil
 }
 
 func parseMint(body []byte) (*mintResponse, error) {

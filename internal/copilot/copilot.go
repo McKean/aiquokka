@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -121,29 +120,16 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/copilot_internal/user", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "token "+app.OAuthToken)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Editor-Version", "vscode/1.96.2")
-	req.Header.Set("Editor-Plugin-Version", "copilot-chat/0.26.7")
-	req.Header.Set("User-Agent", "GitHubCopilotChat/0.26.7")
-	req.Header.Set("X-Github-Api-Version", "2025-04-01")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s: %s", resp.Status, string(body))
-	}
 	var out copilotResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("decoding usage: %w", err)
+	if _, err := httpx.DoJSON(ctx, http.MethodGet, "https://api.github.com/copilot_internal/user", nil, &out, func(r *http.Request) {
+		r.Header.Set("Authorization", "token "+app.OAuthToken)
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("Editor-Version", "vscode/1.96.2")
+		r.Header.Set("Editor-Plugin-Version", "copilot-chat/0.26.7")
+		r.Header.Set("User-Agent", "GitHubCopilotChat/0.26.7")
+		r.Header.Set("X-Github-Api-Version", "2025-04-01")
+	}); err != nil {
+		return nil, err
 	}
 
 	report := &usage.Report{Provider: "Copilot", Plan: out.CopilotPlan, Account: usage.NewAccount(app.User, "")}

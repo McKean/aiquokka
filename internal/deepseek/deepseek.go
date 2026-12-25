@@ -2,9 +2,7 @@ package deepseek
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -53,29 +51,17 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 
 // getBalance performs the authenticated balance request.
 func getBalance(ctx context.Context, key string) (*balanceResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL()+"/user/balance", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "aiquokka")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("DeepSeek API key was rejected (%s) — check DEEPSEEK_API_KEY", resp.Status)
-		}
-		return nil, fmt.Errorf("%s/user/balance: %s: %s", baseURL(), resp.Status, strings.TrimSpace(string(body)))
-	}
 	var out balanceResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("decoding DeepSeek balance: %w", err)
+	status, err := httpx.DoJSON(ctx, http.MethodGet, baseURL()+"/user/balance", nil, &out, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+key)
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("User-Agent", "aiquokka")
+	})
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, fmt.Errorf("DeepSeek API key was rejected (HTTP %d) — check DEEPSEEK_API_KEY", status)
+		}
+		return nil, err
 	}
 	return &out, nil
 }

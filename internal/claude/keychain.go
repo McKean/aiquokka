@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/McKean/aiquokka/internal/credfile"
 )
 
 const claudeCredentialsService = "Claude Code-credentials"
@@ -36,14 +38,29 @@ func classifySecurityError(err error, stderr string) error {
 	if isKeychainInteractionError(msg) {
 		return fmt.Errorf("Keychain is locked or a permission dialog cannot be shown. Run `security unlock-keychain` in this terminal, then retry. If it still fails: %s", keychainPromptHint)
 	}
-	if msg == "" {
-		return fmt.Errorf("reading Claude Code credentials from Keychain: %w", err)
-	}
-	return fmt.Errorf("reading Claude Code credentials from Keychain: %s", msg)
+	return fmt.Errorf("reading Claude Code credentials from Keychain: %w", err)
 }
 
 func isKeychainInteractionError(msg string) bool {
 	return strings.Contains(msg, "User interaction is not allowed") ||
 		strings.Contains(msg, "could not be found in this keychain, because it is locked") ||
 		strings.Contains(msg, "Unable to display a dialogue")
+}
+
+// classifySecurityWriteError turns a sanitized credfile.SecurityInteractiveErr
+// into a user-facing Keychain write error without ever echoing raw stderr.
+func classifySecurityWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, errKeychainTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("updating Claude Code credentials in Keychain: %w: %s", errKeychainTimeout, keychainPromptHint)
+	}
+	if errors.Is(err, credfile.ErrSecurityInteraction) {
+		return fmt.Errorf("updating Claude Code credentials in Keychain: Keychain is locked or a permission dialog cannot be shown. Run `security unlock-keychain` in this terminal, then retry. If it still fails: %s", keychainPromptHint)
+	}
+	return fmt.Errorf("updating Claude Code credentials in Keychain: %w", err)
 }
