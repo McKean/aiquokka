@@ -2,6 +2,8 @@ package claude
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -32,26 +34,33 @@ type limit struct {
 	ResetsAt string   `json:"resets_at"`
 }
 
-// Fetch reads local credentials (refreshing the token if needed) and returns
-// the current Claude subscription usage.
+// Fetch reads local credentials (refreshing the token if expiring within 60s
+// or once on a 401) and returns the current Claude subscription usage.
 func Fetch(ctx context.Context) (*usage.Report, error) {
 	creds, err := loadCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
+	refreshed := false
 	if creds.expired(time.Now()) {
 		if err := refresh(ctx, creds); err != nil {
 			return nil, err
 		}
+		refreshed = true
 	}
 
 	var resp usageResponse
-	err = httpx.GetJSON(ctx, usageEndpoint, &resp, func(r *http.Request) {
-		r.Header.Set("Authorization", "Bearer "+creds.AccessToken)
-		r.Header.Set("anthropic-beta", "oauth-2025-04-20")
-		r.Header.Set("User-Agent", userAgent)
-		r.Header.Set("Accept", "application/json")
-	})
+	status, err := doUsage(ctx, creds.AccessToken, &resp)
+	if err != nil && status == http.StatusUnauthorized && !refreshed && creds.RefreshToken != "" {
+		if rerr := refresh(ctx, creds); rerr != nil {
+			if errors.Is(rerr, usage.ErrNoRefresh) {
+				return nil, rerr
+			}
+			return nil, fmt.Errorf("token expired and refresh failed: %w", rerr)
+		}
+		refreshed = true
+		_, err = doUsage(ctx, creds.AccessToken, &resp)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +80,15 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 		}
 	}
 	return report, nil
+}
+
+func doUsage(ctx context.Context, accessToken string, out *usageResponse) (int, error) {
+	return httpx.DoJSON(ctx, http.MethodGet, usageEndpoint, nil, out, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+accessToken)
+		r.Header.Set("anthropic-beta", "oauth-2025-04-20")
+		r.Header.Set("User-Agent", userAgent)
+		r.Header.Set("Accept", "application/json")
+	})
 }
 
 func plan(o *oauth) string {

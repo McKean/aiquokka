@@ -57,10 +57,7 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 		if isLoginMessage(text) {
 			return nil, usage.NotConfigured("Kiro CLI is not logged in — run `kiro-cli login`")
 		}
-		if text == "" {
-			return nil, fmt.Errorf("running Kiro usage command: %w", err)
-		}
-		return nil, fmt.Errorf("running Kiro usage command: %w: %s", err, lastLines(text, 3))
+		return nil, fmt.Errorf("running Kiro usage command: %w", err)
 	}
 
 	report, err := parseUsage(string(out), time.Now())
@@ -76,21 +73,14 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 
 func checkLoggedIn(ctx context.Context, path string) error {
 	out, err := runKiro(ctx, path, "whoami")
-	text := strings.TrimSpace(stripANSI(string(out)))
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("Kiro usage request timed out")
-		}
-		if isLoginMessage(text) {
-			return usage.NotConfigured("Kiro CLI is not logged in — run `kiro-cli login`")
-		}
-		if text == "" {
-			return fmt.Errorf("checking Kiro login status: %w", err)
-		}
-		return fmt.Errorf("checking Kiro login status: %w: %s", err, lastLines(text, 3))
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("Kiro usage request timed out")
 	}
-	if isLoginMessage(text) {
+	if isLoginMessage(stripANSI(string(out))) {
 		return usage.NotConfigured("Kiro CLI is not logged in — run `kiro-cli login`")
+	}
+	if err != nil {
+		return fmt.Errorf("checking Kiro login status: %w", err)
 	}
 	return nil
 }
@@ -214,12 +204,4 @@ func isLoginMessage(text string) bool {
 		strings.Contains(lower, "let's get you signed in") ||
 		strings.Contains(lower, "continue to the browser") ||
 		strings.Contains(lower, "login is required")
-}
-
-func lastLines(text string, count int) string {
-	lines := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' })
-	if len(lines) > count {
-		lines = lines[len(lines)-count:]
-	}
-	return strings.Join(lines, " | ")
 }

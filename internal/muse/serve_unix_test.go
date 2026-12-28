@@ -145,3 +145,22 @@ exit 1
 		t.Fatalf("err = %v, want the host's stderr", err)
 	}
 }
+
+func TestTailBufferCapsMemoryAndKeepsFinalLine(t *testing.T) {
+	b := &tailBuffer{max: 64}
+	chunk := strings.Repeat("noise line\n", 20)
+	if n, err := b.Write([]byte(chunk)); err != nil || n != len(chunk) {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	final := "final diagnostic line\n"
+	if n, err := b.Write([]byte(final)); err != nil || n != len(final) {
+		t.Fatalf("Write final = %d, %v", n, err)
+	}
+	got := b.String()
+	if len(got) > 64 {
+		t.Fatalf("len(got) = %d, want <= 64", len(got))
+	}
+	if last := lastLine(got); last != "final diagnostic line" {
+		t.Fatalf("lastLine = %q, want %q", last, "final diagnostic line")
+	}
+}

@@ -286,7 +286,21 @@ func TestFetchErrorsOfTheTwoCalls(t *testing.T) {
 	}
 
 	failing = "/tokenAccounts/list/my"
-	if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "down") {
-		t.Fatalf("err = %v, want the bundles call's error", err)
+	_, err = Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("err = %v, want HTTP 500 from bundles call", err)
+	}
+	if strings.Contains(err.Error(), "down") {
+		t.Fatalf("err = %q, must not leak raw HTTP error body", err)
+	}
+}
+
+func TestFetchRejectsNonHTTPSBaseURL(t *testing.T) {
+	t.Setenv("ZAI_API_KEY", "myid.mysecret")
+	t.Setenv("ZAI_BASE_URL", "http://evil.example.com/api")
+	httpxtest.Refuse(t)
+
+	if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("err = %v, want https enforcement error", err)
 	}
 }

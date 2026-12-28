@@ -1,16 +1,17 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
+	"github.com/McKean/aiquokka/internal/credfile"
 	"github.com/McKean/aiquokka/internal/httpx"
 	"github.com/McKean/aiquokka/internal/usage"
 )
@@ -31,16 +32,10 @@ type refreshResponse struct {
 }
 
 // refresh exchanges the refresh token for a fresh access token, updates o in
-// place, and persists the result back to the store the credential came from.
-//
-// A Keychain credential is never refreshed here: Claude Code refreshes that
-// same item while sessions run, so a write-back could rotate the token out
-// from under it. An expired one answers as --no-refresh does.
+// place, and persists the result back to the file. Claude Code owns
+// Keychain refreshes, including after a 401, to avoid racing token rotation.
 func refresh(ctx context.Context, o *oauth) error {
-	if !usage.RefreshAllowed(ctx) {
-		return usage.NoRefresh("Claude", "claude")
-	}
-	if o.source.isKeychain() {
+	if !usage.RefreshAllowed(ctx) || o.source.isKeychain() {
 		return usage.NoRefresh("Claude", "claude")
 	}
 	if o.RefreshToken == "" {
@@ -52,11 +47,11 @@ func refresh(ctx context.Context, o *oauth) error {
 		"client_id":     {claudeCodeClientID},
 	}
 
-	var errs []string
+	var errs []error
 	for _, endpoint := range refreshEndpoints {
 		rr, err := doRefresh(ctx, endpoint, form)
 		if err != nil {
-			errs = append(errs, endpoint+": "+err.Error())
+			errs = append(errs, err)
 			continue
 		}
 		o.AccessToken = rr.AccessToken
@@ -72,38 +67,26 @@ func refresh(ctx context.Context, o *oauth) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("refreshing Claude token: %s", strings.Join(errs, "; "))
+	return fmt.Errorf("refreshing Claude token: %w", errors.Join(errs...))
 }
 
 func doRefresh(ctx context.Context, endpoint string, form url.Values) (*refreshResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
 	var rr refreshResponse
-	if err := json.Unmarshal(body, &rr); err != nil {
+	_, err := httpx.DoJSON(ctx, http.MethodPost, endpoint, []byte(form.Encode()), &rr, func(r *http.Request) {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("User-Agent", userAgent)
+		r.Header.Set("Accept", "application/json")
+	})
+	if err != nil {
 		return nil, err
 	}
 	if rr.AccessToken == "" {
-		return nil, fmt.Errorf("refresh returned no access token")
+		return nil, fmt.Errorf("%s: refresh returned no access token", endpoint)
 	}
 	return &rr, nil
 }
 
-// persist writes the updated oauth block back into the credentials file,
+// persist writes the updated oauth block back into whichever store supplied it,
 // preserving any other keys already present.
 func persist(ctx context.Context, o *oauth) error {
 	if o.source.isKeychain() {
@@ -115,7 +98,7 @@ func persist(ctx context.Context, o *oauth) error {
 		if err != nil {
 			return err
 		}
-		data, err = mergeCredentials(data, direct, o)
+		data, err = mergeCredentialsCompact(data, direct, o)
 		if err != nil {
 			return err
 		}
@@ -126,13 +109,9 @@ func persist(ctx context.Context, o *oauth) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	out, err := mergeCredentials(data, false, o)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, out, 0o600)
+	return credfile.UpdateJSONLocked(path, func(raw map[string]json.RawMessage) error {
+		env, hasEnv := raw["claudeAiOauth"]
+		direct := !hasEnv || bytes.Equal(bytes.TrimSpace(env), []byte("null"))
+		return applyCredentials(raw, direct, o)
+	})
 }

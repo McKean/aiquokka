@@ -3,7 +3,6 @@
 package muse
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -11,6 +10,39 @@ import (
 	"syscall"
 	"time"
 )
+
+// maxStderrBytes caps how much stderr output from `muse serve` is retained in
+// memory, keeping the most recent tail so timeout diagnostics still report the
+// final line without risking unbounded memory growth.
+const maxStderrBytes = 64 << 10
+
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	if n >= b.max {
+		b.buf = append(b.buf[:0], p[n-b.max:]...)
+		return n, nil
+	}
+	if over := len(b.buf) + n - b.max; over > 0 {
+		copy(b.buf, b.buf[over:])
+		b.buf = b.buf[:len(b.buf)-over]
+	}
+	b.buf = append(b.buf, p...)
+	return n, nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
 
 // startMuseServe starts `muse serve --no-session-log` in its own process
 // group, so stop ends the launcher script's children with it.
@@ -27,7 +59,7 @@ func startMuseServe(ctx context.Context) (*serveConn, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Anything still holding the pipes after the kill must not hold up Wait.
 	cmd.WaitDelay = time.Second
-	stderr := &bytes.Buffer{}
+	stderr := &tailBuffer{max: maxStderrBytes}
 	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -49,7 +81,7 @@ func startMuseServe(ctx context.Context) (*serveConn, error) {
 		})
 	}
 	// stderr is read only after Wait: the copy into it has finished then, so
-	// a host that ended on its own is quoted in full.
+	// a host that ended on its own has its tail preserved up to maxStderrBytes.
 	diagnostics := func() string {
 		stop()
 		return stderr.String()

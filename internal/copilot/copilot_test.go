@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/McKean/aiquokka/internal/httpx/httpxtest"
@@ -42,6 +43,27 @@ func TestFetchWindowIDsAndAccount(t *testing.T) {
 	}
 	if a := report.Account; a == nil || a.ID != "octocat" || a.Email != "" {
 		t.Fatalf("account = %+v", a)
+	}
+}
+
+func TestFetchRedactsCopilotCLIError(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("COPILOT_HOME", dir)
+	config := `{"lastLoggedInUser":{"host":"github.com","login":"octocat"},"authTokens":{"https://github.com:octocat":{"token":"cli-token"}}}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	httpxtest.Stub(t, func(r *http.Request) (int, string) {
+		if r.Header.Get("Authorization") != "token cli-token" {
+			t.Fatal("missing CLI token")
+		}
+		return http.StatusUnauthorized, "cli-token"
+	})
+	_, err := Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "cli-token") {
+		t.Fatal("expected a redacted Copilot HTTP 401")
 	}
 }
 

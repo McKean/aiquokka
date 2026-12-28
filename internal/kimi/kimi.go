@@ -2,9 +2,7 @@ package kimi
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -84,13 +82,15 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	refreshed := false
 	if creds.expired(time.Now()) {
 		if err := refresh(ctx, creds); err != nil {
 			return nil, err
 		}
+		refreshed = true
 	}
 
-	resp, err := getUsages(ctx, creds)
+	resp, err := getUsages(ctx, creds, refreshed)
 	if err != nil {
 		return nil, err
 	}
@@ -139,13 +139,14 @@ func windowDuration(w window) time.Duration {
 	}
 }
 
-// getUsages performs the authed GET, refreshing and retrying once on a 401.
-func getUsages(ctx context.Context, c *credentials) (*usagesResponse, error) {
+// getUsages performs the authed GET, refreshing and retrying once on a 401
+// unless Fetch already refreshed this run.
+func getUsages(ctx context.Context, c *credentials, refreshed bool) (*usagesResponse, error) {
 	resp, status, err := doUsages(ctx, c.bearer)
 	if err == nil {
 		return resp, nil
 	}
-	if status == http.StatusUnauthorized && c.refreshable {
+	if status == http.StatusUnauthorized && c.refreshable && !refreshed {
 		if rerr := refresh(ctx, c); rerr != nil {
 			return nil, rerr
 		}
@@ -160,28 +161,16 @@ func getUsages(ctx context.Context, c *credentials) (*usagesResponse, error) {
 
 // doUsages issues the request and returns the parsed body plus HTTP status.
 func doUsages(ctx context.Context, bearer string) (*usagesResponse, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURLFromEnv()+"/usages", nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "aiquokka")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.StatusCode, fmt.Errorf("%s/usages: %s: %s", baseURLFromEnv(), resp.Status, strings.TrimSpace(string(body)))
-	}
 	var out usagesResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("decoding usages: %w", err)
+	status, err := httpx.DoJSON(ctx, http.MethodGet, baseURLFromEnv()+"/usages", nil, &out, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("User-Agent", "aiquokka")
+	})
+	if err != nil {
+		return nil, status, err
 	}
-	return &out, resp.StatusCode, nil
+	return &out, status, nil
 }
 
 // windowLabel derives a friendly label from a detail name or the window spec

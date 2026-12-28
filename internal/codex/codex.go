@@ -2,10 +2,8 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -101,32 +99,20 @@ func getUsage(ctx context.Context, auth *authFile) (*usageResponse, error) {
 
 // doUsage issues the raw request and returns the parsed body plus HTTP status.
 func doUsage(ctx context.Context, accessToken, accountID string) (*usageResponse, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usageEndpoint, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	if accountID != "" {
-		req.Header.Set("ChatGPT-Account-Id", accountID)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "aiquokka")
-	req.Header.Set("originator", "codex_cli_rs")
-
-	httpResp, err := httpx.Client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer httpResp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return nil, httpResp.StatusCode, fmt.Errorf("%s: %s", httpResp.Status, string(body))
-	}
 	var out usageResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, httpResp.StatusCode, fmt.Errorf("decoding usage: %w", err)
+	status, err := httpx.DoJSON(ctx, http.MethodGet, usageEndpoint, nil, &out, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+accessToken)
+		if accountID != "" {
+			r.Header.Set("ChatGPT-Account-Id", accountID)
+		}
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("User-Agent", "aiquokka")
+		r.Header.Set("originator", "codex_cli_rs")
+	})
+	if err != nil {
+		return nil, status, err
 	}
-	return &out, httpResp.StatusCode, nil
+	return &out, status, nil
 }
 
 // toWindow converts a /wham/usage window to the shared model, deriving the
