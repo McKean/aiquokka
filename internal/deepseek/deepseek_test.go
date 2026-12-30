@@ -3,6 +3,7 @@ package deepseek
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/McKean/aiquokka/internal/httpx/httpxtest"
@@ -188,4 +189,14 @@ func TestFetchPreservesUnavailableAndMixedRows(t *testing.T) {
 			t.Fatalf("Window = %+v, want USD 5.00", w)
 		}
 	})
+}
+
+func TestFetchRejectsNonHTTPSBaseURL(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "sk-test")
+	t.Setenv("DEEPSEEK_BASE_URL", "http://evil.example.com")
+	httpxtest.Refuse(t)
+
+	if _, err := Fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("err = %v, want https enforcement error", err)
+	}
 }

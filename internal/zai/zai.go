@@ -5,9 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -102,27 +100,18 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 
 // get performs an authenticated GET and decodes the JSON body into out.
 func get(ctx context.Context, jwt, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL()+path, nil)
+	status, err := httpx.DoJSON(ctx, http.MethodGet, baseURL()+path, nil, out, func(r *http.Request) {
+		r.Header.Set("Authorization", jwt)
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("User-Agent", "aiquokka")
+	})
 	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return fmt.Errorf("Z.ai credentials were rejected (HTTP %d) — check ZAI_API_KEY", status)
+		}
 		return err
 	}
-	req.Header.Set("Authorization", jwt)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "aiquokka")
-
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("Z.ai credentials were rejected (%s) — check ZAI_API_KEY", resp.Status)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s%s: %s: %s", baseURL(), path, resp.Status, strings.TrimSpace(string(body)))
-	}
-	return json.Unmarshal(body, out)
+	return nil
 }
 
 func getBundles(ctx context.Context, jwt string) ([]bundle, error) {

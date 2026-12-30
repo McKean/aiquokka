@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/McKean/aiquokka/internal/credfile"
 	"github.com/McKean/aiquokka/internal/usage"
 )
+
+const expiryMargin = 60 * time.Second
 
 // configDir is $CLAUDE_CONFIG_DIR when set, as Claude Code does, else ~/.claude.
 func configDir() (string, error) {
@@ -57,8 +60,8 @@ type oauth struct {
 	SubscriptionType      string   `json:"subscriptionType"`
 	RateLimitTier         string   `json:"rateLimitTier"`
 
-	// source identifies where the credential was loaded so a refreshed token
-	// is written back to that same store. It is deliberately not serialized.
+	// source identifies where the credential was loaded so Keychain tokens
+	// are never refreshed. It is deliberately not serialized.
 	source credentialSource
 }
 
@@ -83,12 +86,12 @@ var readKeychainCredentials = loadKeychainCredentials
 var readKeychainItem = loadKeychainCredential
 var updateKeychainItem = persistKeychainCredentials
 
-// expired reports whether the access token is past its expiry.
+// expired reports whether the access token is past or within expiryMargin of its expiry.
 func (o oauth) expired(now time.Time) bool {
 	if o.ExpiresAt == 0 {
 		return false
 	}
-	return now.UnixMilli() >= o.ExpiresAt
+	return now.Add(expiryMargin).UnixMilli() >= o.ExpiresAt
 }
 
 // loadCredentials returns the live credential across both stores: the file in
@@ -151,48 +154,63 @@ func loadCredentials(ctx context.Context) (*oauth, error) {
 // mergeCredentials preserves fields owned by Claude Code while applying the
 // OAuth values that Aiquokka refreshed.
 func mergeCredentials(data []byte, direct bool, o *oauth) ([]byte, error) {
+	return mergeCredentialsFormatted(data, direct, o, true)
+}
+
+func mergeCredentialsCompact(data []byte, direct bool, o *oauth) ([]byte, error) {
+	return mergeCredentialsFormatted(data, direct, o, false)
+}
+
+func mergeCredentialsFormatted(data []byte, direct bool, o *oauth, indent bool) ([]byte, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
+	if raw == nil {
+		return nil, fmt.Errorf("expected JSON object")
+	}
+	if err := applyCredentials(raw, direct, o); err != nil {
+		return nil, err
+	}
+	if indent {
+		return json.MarshalIndent(raw, "", "  ")
+	}
+	return json.Marshal(raw)
+}
 
+func applyCredentials(raw map[string]json.RawMessage, direct bool, o *oauth) error {
 	var target map[string]json.RawMessage
 	if direct {
 		target = raw
 	} else {
 		encoded, ok := raw["claudeAiOauth"]
 		if !ok {
-			return nil, fmt.Errorf("no claudeAiOauth credential")
+			return fmt.Errorf("no claudeAiOauth credential")
 		}
 		if err := json.Unmarshal(encoded, &target); err != nil {
-			return nil, err
-		}
-	}
-	set := func(key string, value any) error {
-		encoded, err := json.Marshal(value)
-		if err != nil {
 			return err
 		}
-		target[key] = encoded
-		return nil
+		if target == nil {
+			return fmt.Errorf("no claudeAiOauth credential")
+		}
 	}
-	if err := set("accessToken", o.AccessToken); err != nil {
-		return nil, err
+	if err := credfile.SetJSON(target, "accessToken", o.AccessToken); err != nil {
+		return err
 	}
-	if err := set("refreshToken", o.RefreshToken); err != nil {
-		return nil, err
+	if err := credfile.SetJSON(target, "refreshToken", o.RefreshToken); err != nil {
+		return err
 	}
-	if err := set("expiresAt", o.ExpiresAt); err != nil {
-		return nil, err
+	if err := credfile.SetJSON(target, "expiresAt", o.ExpiresAt); err != nil {
+		return err
 	}
 	if !direct {
 		encoded, err := json.Marshal(target)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		raw["claudeAiOauth"] = encoded
 	}
-	return json.MarshalIndent(raw, "", "  ")
+	return nil
 }
 
 // parseCredentials accepts both the historical file envelope and a bare OAuth

@@ -1,15 +1,14 @@
 package codex
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"time"
 
+	"github.com/McKean/aiquokka/internal/credfile"
 	"github.com/McKean/aiquokka/internal/httpx"
 	"github.com/McKean/aiquokka/internal/usage"
 )
@@ -37,30 +36,22 @@ func refresh(ctx context.Context, auth *authFile) error {
 	if !usage.RefreshAllowed(ctx) {
 		return usage.NoRefresh("Codex", "codex")
 	}
-	reqBody, _ := json.Marshal(refreshRequest{
+	reqBody, err := json.Marshal(refreshRequest{
 		ClientID:     codexClientID,
 		GrantType:    "refresh_token",
 		RefreshToken: auth.Tokens.RefreshToken,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, refreshEndpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "aiquokka")
 
-	resp, err := httpx.Client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s: %s", resp.Status, string(body))
-	}
 	var rr refreshResponse
-	if err := json.Unmarshal(body, &rr); err != nil {
+	_, err = httpx.DoJSON(ctx, http.MethodPost, refreshEndpoint, reqBody, &rr, func(r *http.Request) {
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("User-Agent", "aiquokka")
+	})
+	if err != nil {
 		return err
 	}
 	if rr.AccessToken == "" {
@@ -82,31 +73,44 @@ func refresh(ctx context.Context, auth *authFile) error {
 	return nil
 }
 
-// persist writes updated token fields back to auth.json, preserving unknown keys.
+// persist writes updated token fields back to auth.json, preserving unknown
+// top-level and nested token keys.
 func persist(auth *authFile) error {
 	path, err := authPath()
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	tokBytes, err := json.Marshal(auth.Tokens)
-	if err != nil {
-		return err
-	}
-	raw["tokens"] = tokBytes
-	if lr, err := json.Marshal(auth.LastRefresh); err == nil {
-		raw["last_refresh"] = lr
-	}
-	out, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, out, 0o600)
+	return credfile.UpdateJSONLocked(path, func(raw map[string]json.RawMessage) error {
+		tokMap := make(map[string]json.RawMessage)
+		if prev, ok := raw["tokens"]; ok {
+			_ = json.Unmarshal(prev, &tokMap)
+			if tokMap == nil {
+				tokMap = make(map[string]json.RawMessage)
+			}
+		}
+		if err := credfile.SetJSON(tokMap, "access_token", auth.Tokens.AccessToken); err != nil {
+			return err
+		}
+		if auth.Tokens.IDToken != "" {
+			if err := credfile.SetJSON(tokMap, "id_token", auth.Tokens.IDToken); err != nil {
+				return err
+			}
+		}
+		if auth.Tokens.RefreshToken != "" {
+			if err := credfile.SetJSON(tokMap, "refresh_token", auth.Tokens.RefreshToken); err != nil {
+				return err
+			}
+		}
+		if auth.Tokens.AccountID != "" {
+			if err := credfile.SetJSON(tokMap, "account_id", auth.Tokens.AccountID); err != nil {
+				return err
+			}
+		}
+		tokBytes, err := json.Marshal(tokMap)
+		if err != nil {
+			return err
+		}
+		raw["tokens"] = tokBytes
+		return credfile.SetJSON(raw, "last_refresh", auth.LastRefresh)
+	})
 }
