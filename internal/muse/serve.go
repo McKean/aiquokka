@@ -22,14 +22,23 @@ import (
 // AIQUOKKA_MUSE_CLI_TIMEOUT overrides it.
 const defaultServeTimeout = 15 * time.Second
 
+// ServeTimeoutOverride returns the parsed positive duration from
+// AIQUOKKA_MUSE_CLI_TIMEOUT and true when set to a valid positive value.
+func ServeTimeoutOverride() (time.Duration, bool) {
+	if v := strings.TrimSpace(os.Getenv("AIQUOKKA_MUSE_CLI_TIMEOUT")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
 // serveTimeout is how long fetchFromCLI waits for `muse serve`, from
 // AIQUOKKA_MUSE_CLI_TIMEOUT (a Go duration like "30s") or the default. An
 // empty, unparsable or non-positive value keeps the default.
 func serveTimeout() time.Duration {
-	if v := strings.TrimSpace(os.Getenv("AIQUOKKA_MUSE_CLI_TIMEOUT")); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			return d
-		}
+	if d, ok := ServeTimeoutOverride(); ok {
+		return d
 	}
 	return defaultServeTimeout
 }

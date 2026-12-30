@@ -113,9 +113,9 @@ func TestFetchFromCLIFilled(t *testing.T) {
 	if weekly.ID != "weekly" || weekly.Label != "Weekly" || weekly.Duration != 7*24*time.Hour {
 		t.Fatalf("weekly window = %+v, want the weekly window", weekly)
 	}
-	// Over quota is a valid answer, not one to clamp.
-	if weekly.UsedPercent == nil || *weekly.UsedPercent != 112 {
-		t.Fatalf("weekly used = %v, want 112", weekly.UsedPercent)
+	// Over-100 percentages clamp to 100 per the 0-100 UsedPercent contract.
+	if weekly.UsedPercent == nil || *weekly.UsedPercent != 100 {
+		t.Fatalf("weekly used = %v, want 100", weekly.UsedPercent)
 	}
 	if want := time.Unix(1789948800, 0).UTC(); !weekly.ResetsAt.Equal(want) {
 		t.Fatalf("weekly resets = %v, want %v", weekly.ResetsAt, want)

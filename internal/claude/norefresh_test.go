@@ -362,3 +362,29 @@ func TestFetchNearExpiryFileUsesReadOnlyKeychainOn401(t *testing.T) {
 		t.Fatal("credentials file changed")
 	}
 }
+
+func TestFetchRejectsMalformedEnvelopeAndClampsPercent(t *testing.T) {
+	future := time.Now().Add(time.Hour).UnixMilli()
+	writeHome(t, map[string]string{
+		".claude/.credentials.json": `{"claudeAiOauth":{"accessToken":"tok","expiresAt":` + jsonInt(future) + `}}`,
+	})
+	for _, body := range []string{`{}`, `{"limits":[]}`, `{"limits":[{"kind":"unknown_kind","percent":50}]}`} {
+		httpxtest.Stub(t, func(*http.Request) (int, string) {
+			return http.StatusOK, body
+		})
+		if _, err := Fetch(context.Background()); err == nil {
+			t.Errorf("Fetch succeeded on %s, want error", body)
+		}
+	}
+
+	httpxtest.Stub(t, func(*http.Request) (int, string) {
+		return http.StatusOK, `{"limits":[{"kind":"session","percent":-5},{"kind":"weekly_all","percent":125}]}`
+	})
+	report, err := Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Windows) != 2 || *report.Windows[0].UsedPercent != 0 || *report.Windows[1].UsedPercent != 100 {
+		t.Fatalf("clamped windows = %+v, want 0 and 100", report.Windows)
+	}
+}

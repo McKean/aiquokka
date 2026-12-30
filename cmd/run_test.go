@@ -209,6 +209,7 @@ func captureStdout(t *testing.T, fn func()) string {
 // timeout, shortened for the test, and it asks again until its context ends.
 func answeredAndSilent(t *testing.T) []provider {
 	t.Helper()
+	t.Setenv("AIQUOKKA_MUSE_CLI_TIMEOUT", "")
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -313,5 +314,84 @@ func TestFetchAllWaitsForEveryProvider(t *testing.T) {
 	}}
 	if r := fetchAll(context.Background(), []provider{slow}); r[0].err != nil || r[0].report == nil {
 		t.Fatalf("result = %+v", r[0])
+	}
+}
+
+func TestRunRespectsMuseCLITimeout(t *testing.T) {
+	t.Setenv("AIQUOKKA_MUSE_CLI_TIMEOUT", "")
+	if got := commandTimeout(defaultSingleTimeout); got != defaultSingleTimeout {
+		t.Fatalf("default singleTimeout = %v, want %v", got, defaultSingleTimeout)
+	}
+	if got := commandTimeout(defaultAggregateTimeout); got != defaultAggregateTimeout {
+		t.Fatalf("default aggregateTimeout = %v, want %v", got, defaultAggregateTimeout)
+	}
+	if got := fetchAnsweredDeadline(); got != httpx.Client.Timeout {
+		t.Fatalf("default fetchAnsweredDeadline = %v, want %v", got, httpx.Client.Timeout)
+	}
+
+	t.Setenv("AIQUOKKA_MUSE_CLI_TIMEOUT", "45s")
+	if got := commandTimeout(defaultSingleTimeout); got != 50*time.Second {
+		t.Fatalf("singleTimeout with 45s override = %v, want 50s", got)
+	}
+	if got := commandTimeout(defaultAggregateTimeout); got != 50*time.Second {
+		t.Fatalf("aggregateTimeout with 45s override = %v, want 50s", got)
+	}
+	if got := fetchAnsweredDeadline(); got != 45*time.Second {
+		t.Fatalf("fetchAnsweredDeadline with 45s override = %v, want 45s", got)
+	}
+
+	// Verify run() passes a context whose deadline covers AIQUOKKA_MUSE_CLI_TIMEOUT.
+	var remaining time.Duration
+	jsonOut = true
+	t.Cleanup(func() { jsonOut = false })
+	captureStdout(t, func() {
+		err := run(func(ctx context.Context) (*usage.Report, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Error("run() context has no deadline")
+			} else {
+				remaining = time.Until(deadline)
+			}
+			return &usage.Report{Provider: "Muse"}, nil
+		})
+		if err != nil {
+			t.Errorf("run() error: %v", err)
+		}
+	})
+	if remaining < 45*time.Second {
+		t.Fatalf("run() deadline remaining = %v, want >= 45s", remaining)
+	}
+}
+
+func TestFetchWithinCancelsLateProvider(t *testing.T) {
+	stopped := make(chan struct{})
+	slow := provider{name: "Slow", fetch: func(ctx context.Context) (*usage.Report, error) {
+		<-ctx.Done()
+		close(stopped)
+		return nil, ctx.Err()
+	}}
+	fetchWithin(t.Context(), []provider{slow}, 10*time.Millisecond)
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("late provider still running after collection")
+	}
+}
+
+func TestRunAllStructuredSharesEvaluationTime(t *testing.T) {
+	jsonOut = true
+	t.Cleanup(func() { jsonOut = false })
+	a, b := &usage.Report{Provider: "A"}, &usage.Report{Provider: "B"}
+	providers := []provider{
+		{name: "A", fetch: func(context.Context) (*usage.Report, error) { return a, nil }},
+		{name: "B", fetch: func(context.Context) (*usage.Report, error) { return b, nil }},
+	}
+	captureStdout(t, func() {
+		if err := runAllStructured(t.Context(), providers); err != nil {
+			t.Error(err)
+		}
+	})
+	if a.EvaluatedAt.IsZero() || !a.EvaluatedAt.Equal(b.EvaluatedAt) {
+		t.Fatalf("evaluation times differ or unset: %v and %v", a.EvaluatedAt, b.EvaluatedAt)
 	}
 }

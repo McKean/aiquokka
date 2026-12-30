@@ -49,6 +49,38 @@ func TestTrayCmdRejectsFastPolling(t *testing.T) {
 	}
 }
 
+func TestTrayProviderAndPinAliasResolution(t *testing.T) {
+	for alias, want := range map[string]string{
+		"agy":         "Antigravity",
+		"AGY":         "Antigravity",
+		"antigravity": "Antigravity",
+		"zai":         "Z.ai",
+		"Z.ai":        "Z.ai",
+		"claude":      "Claude",
+	} {
+		got, ok := canonicalProvider(alias)
+		if !ok || got != want {
+			t.Errorf("canonicalProvider(%q) = %q, %v; want %q, true", alias, got, ok, want)
+		}
+		provs, err := resolveTrayProviders(alias)
+		if err != nil || len(provs) != 1 || provs[0].name != want {
+			t.Errorf("resolveTrayProviders(%q) = %+v, %v; want [%s]", alias, provs, err, want)
+		}
+	}
+	if _, err := resolveTrayProviders("nonexistent"); err == nil {
+		t.Error("resolveTrayProviders(nonexistent) succeeded, want error")
+	}
+
+	// End-to-end flag path: --provider agy must pass provider lookup and reach
+	// interval validation instead of failing with `unknown provider "agy"`.
+	cmd := newTrayCmd()
+	cmd.SetArgs([]string{"--provider", "agy", "--pin", "agy", "--interval", "30s"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.Execute(); err == nil || !contains(err.Error(), "at least 1m") {
+		t.Errorf("tray --provider agy --pin agy --interval 30s = %v, want interval error (not unknown provider)", err)
+	}
+}
+
 func TestTrayAppInitialization(t *testing.T) {
 	cfg := trayConfig{
 		interval:    30 * time.Second,

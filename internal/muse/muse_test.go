@@ -2,6 +2,7 @@ package muse
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,10 @@ func TestReportFromMintWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := reportFromMint(resp)
+	report, err := reportFromMint(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if report.Provider != "Muse" {
 		t.Fatalf("Provider = %q, want Muse", report.Provider)
@@ -75,7 +79,10 @@ func TestReportFromMintIdleKeepsPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := reportFromMint(resp)
+	report, err := reportFromMint(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if report.Plan != "Muse Code Power Usage" {
 		t.Fatalf("Plan = %q, want the tier name", report.Plan)
 	}
@@ -95,7 +102,10 @@ func TestReportFromMintInactive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := reportFromMint(resp)
+	report, err := reportFromMint(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(report.Windows) != 0 {
 		t.Fatalf("Windows = %d, want 0 for an inactive subscription", len(report.Windows))
 	}
@@ -109,7 +119,10 @@ func TestReportFromMintBillingIncomplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := reportFromMint(resp)
+	report, err := reportFromMint(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(report.Extra) != 1 || report.Extra[0].Value != "billing incomplete" {
 		t.Fatalf("Extra = %+v, want Subscription billing incomplete", report.Extra)
 	}
@@ -126,7 +139,10 @@ func TestReportFromMintSkipsMalformedWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := reportFromMint(resp)
+	report, err := reportFromMint(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(report.Windows) != 1 || report.Windows[0].ID != "weekly" {
 		t.Fatalf("Windows = %+v, want only the weekly window", report.Windows)
 	}
@@ -159,10 +175,63 @@ func TestResetsAtFormats(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", name, got, want)
 		}
 	}
-	for _, v := range []any{nil, "garbage", "", -5.0} {
+	for _, v := range []any{nil, "garbage", "", -5.0, 0.0, "0", json.Number("0"), json.Number("NaN"), json.Number("Inf")} {
 		if got := resetsAt(v); !got.IsZero() {
 			t.Errorf("resetsAt(%v) = %v, want zero", v, got)
 		}
+	}
+}
+
+func TestNumberRejectsNonFiniteJSONNumber(t *testing.T) {
+	for _, s := range []json.Number{"NaN", "Inf", "-Inf", "not-a-num"} {
+		if got, ok := number(s); ok {
+			t.Errorf("number(%q) = %v, true; want false", s, got)
+		}
+	}
+}
+
+func TestReportFromMintClampsFractionalDurationAndRejectsMalformedEnvelope(t *testing.T) {
+	// Out-of-range percentages clamp to [0, 100]; fractional minutes preserved.
+	resp, err := parseMint([]byte(`{
+		"is_subs_active": true,
+		"subs_usage": {
+			"window": {"used_percent": -10, "window_duration_mins": 0.5, "resets_at": 0},
+			"weekly": {"used_percent": 140, "resets_at": "0"}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := reportFromMint(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Windows) != 2 {
+		t.Fatalf("windows = %+v", report.Windows)
+	}
+	if *report.Windows[0].UsedPercent != 0 || report.Windows[0].Duration != 30*time.Second || !report.Windows[0].ResetsAt.IsZero() {
+		t.Fatalf("rolling window = %+v", report.Windows[0])
+	}
+	if *report.Windows[1].UsedPercent != 100 || !report.Windows[1].ResetsAt.IsZero() {
+		t.Fatalf("weekly window = %+v", report.Windows[1])
+	}
+
+	// Empty/unknown envelope returns an error instead of pretending idle.
+	emptyResp, err := parseMint([]byte(`{"unexpected":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reportFromMint(emptyResp); err == nil {
+		t.Fatal("reportFromMint succeeded on empty envelope, want error")
+	}
+
+	// subs_usage with only malformed windows returns an error instead of idle.
+	badResp, err := parseMint([]byte(`{"is_subs_active":true,"subs_usage":{"window":{"used_percent":"bad"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reportFromMint(badResp); err == nil {
+		t.Fatal("reportFromMint succeeded when all reported windows were malformed, want error")
 	}
 }
 

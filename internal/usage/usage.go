@@ -60,17 +60,30 @@ type windowOut struct {
 // windowOut does not recurse.
 type plainWindow Window
 
-func (w Window) out() windowOut {
+func (w Window) outAt(now time.Time) windowOut {
 	out := windowOut{plainWindow: plainWindow(w), DurationSeconds: int64(w.Duration / time.Second)}
-	if target, ok := w.TargetPercent(time.Now()); ok {
+	if target, ok := w.TargetPercent(now); ok {
 		out.TargetPercent = &target
 	}
 	return out
 }
 
+func (w Window) out() windowOut { return w.outAt(time.Now()) }
+
 func (w Window) MarshalJSON() ([]byte, error) { return json.Marshal(w.out()) }
 
 func (w Window) MarshalYAML() (any, error) { return w.out(), nil }
+
+// ClampPercent bounds a usage percentage to [0, 100].
+func ClampPercent(p float64) float64 {
+	if p < 0 {
+		return 0
+	}
+	if p > 100 {
+		return 100
+	}
+	return p
+}
 
 // LengthID names a window by its length alone ("5h", "7d", "90m"), for
 // providers that tell windows apart by nothing else. It is empty when the
@@ -141,9 +154,12 @@ const (
 // TargetPercent returns the share of the window that has passed at now,
 // cushioned by a straight line from +10 at the reset to -10 at the end:
 // TargetFloor at the reset, TargetCeiling at the end, the pace between. It
-// reports false when either timing input is missing, so callers leave the key
-// out instead of guessing.
+// reports false when either timing input is missing or the window has already
+// reset (now > ResetsAt), so callers leave the key out instead of guessing.
 func (w Window) TargetPercent(now time.Time) (float64, bool) {
+	if !w.ResetsAt.IsZero() && now.After(w.ResetsAt) {
+		return 0, false
+	}
 	pace := w.Pace(now)
 	if pace < 0 {
 		return 0, false
@@ -165,6 +181,10 @@ type Report struct {
 	// Extra holds provider-specific labelled facts (e.g. Codex reset counts)
 	// rendered as-is beneath the windows.
 	Extra []Fact `json:"extra,omitempty" yaml:"extra,omitempty"`
+	// EvaluatedAt freezes the instant at which windows in this report compute
+	// target_percent during JSON/YAML marshaling. Zero falls back to a single
+	// time.Now() snapshot taken once per marshal call.
+	EvaluatedAt time.Time `json:"-" yaml:"-"`
 }
 
 // Account identifies a login without any secret from it. Either field may be
@@ -192,25 +212,37 @@ type Fact struct {
 	Value string `json:"value" yaml:"value"`
 }
 
-// reportOut is a Report as JSON prints it: the same keys in the same order,
-// with Windows a list even when the provider knows of none, never null, so
-// consumers always read an array. It names every field instead of embedding
+// reportOut is a Report as JSON/YAML prints it: the same keys in the same
+// order, with Windows a list even when the provider knows of none, never null,
+// so consumers always read an array. It names every field instead of embedding
 // Report because an embedded struct's keys print first, which would move
 // windows after extra.
 type reportOut struct {
-	Provider string   `json:"provider"`
-	Plan     string   `json:"plan,omitempty"`
-	Account  *Account `json:"account,omitempty"`
-	Windows  []Window `json:"windows"`
-	Extra    []Fact   `json:"extra,omitempty"`
+	Provider string      `json:"provider" yaml:"provider"`
+	Plan     string      `json:"plan,omitempty" yaml:"plan,omitempty"`
+	Account  *Account    `json:"account,omitempty" yaml:"account,omitempty"`
+	Windows  []windowOut `json:"windows" yaml:"windows"`
+	Extra    []Fact      `json:"extra,omitempty" yaml:"extra,omitempty"`
 }
 
 func (r Report) out() reportOut {
-	out := reportOut{Provider: r.Provider, Plan: r.Plan, Account: r.Account, Windows: r.Windows, Extra: r.Extra}
-	if out.Windows == nil {
-		out.Windows = []Window{}
+	now := r.EvaluatedAt
+	if now.IsZero() {
+		now = time.Now()
 	}
-	return out
+	windows := make([]windowOut, len(r.Windows))
+	for i, w := range r.Windows {
+		windows[i] = w.outAt(now)
+	}
+	return reportOut{
+		Provider: r.Provider,
+		Plan:     r.Plan,
+		Account:  r.Account,
+		Windows:  windows,
+		Extra:    r.Extra,
+	}
 }
 
 func (r Report) MarshalJSON() ([]byte, error) { return json.Marshal(r.out()) }
+
+func (r Report) MarshalYAML() (any, error) { return r.out(), nil }
