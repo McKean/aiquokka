@@ -86,7 +86,7 @@ func TestFetchWindowIDsAndLengths(t *testing.T) {
 		t.Fatalf("got %d windows, want 5", len(report.Windows))
 	}
 
-	if report.Provider != "Antigravity" || report.Plan != "Usage" || report.Account != nil {
+	if report.Provider != "Antigravity" || report.Plan != "" || report.Account != nil {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 	if w := report.Windows[4]; w.ID != "claude-and-gpt-models/claude-gpt" || w.Model != "" || w.Label != "Claude and GPT models - 5h" {

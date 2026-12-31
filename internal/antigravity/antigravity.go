@@ -108,7 +108,7 @@ func bucketLabel(window, name string) string {
 }
 
 func reportForGroups(groups []quotaGroup) (*usage.Report, error) {
-	report := &usage.Report{Provider: "Antigravity", Plan: "Usage"}
+	report := &usage.Report{Provider: "Antigravity"}
 	disabledBuckets := 0
 	for _, group := range groups {
 		for _, b := range group.Buckets {
