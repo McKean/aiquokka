@@ -4,7 +4,11 @@ import "testing"
 
 func TestPlanName(t *testing.T) {
 	cases := []struct{ provider, plan, want string }{
-		{"Claude", "max/default_claude_max_20x", "Max 20x"},
+		{"Claude", "max/default_claude_max_20x", "Ultra"},
+		// A size is no part of a name: only that whole plan has its own.
+		{"Claude", "max/default_claude_max_5x", "Max"},
+		{"Claude", "max", "Max"},
+		{"Claude", "team/default_claude_max_5x", "Team"},
 		{"Claude", "pro", "Pro"},
 		{"Claude", "pro/default_claude_ai", "Pro"},
 		{"Claude", "", ""},

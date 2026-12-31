@@ -1,9 +1,6 @@
 package usage
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
 // planNames maps a provider's plan ids to the names its own pages give those
 // plans. Each group says where its names were read and when; where an id does
@@ -12,15 +9,18 @@ import (
 // as the provider sent it, since a guess would read as the provider's name.
 var planNames = map[string]map[string]string{
 	"Claude": {
-		// https://claude.com/pricing, read 31 Dec 2026. Anthropic now calls
-		// the 20x size of Max "Ultra"
-		// (https://support.claude.com/en/articles/17728952); it is still
-		// printed by its size.
+		// https://claude.com/pricing, read 31 Dec 2026.
 		"free":       "Free",
 		"pro":        "Pro",
 		"max":        "Max",
 		"team":       "Team",
 		"enterprise": "Enterprise",
+
+		// https://support.claude.com/en/articles/17728952, read 31 Dec 2026:
+		// Anthropic now calls the 20x size of Max "Ultra". Claude Code 2.1.358
+		// still has it as the tier "default_claude_max_20x", so only the whole
+		// plan tells it from the other sizes of Max.
+		"max/default_claude_max_20x": "Ultra",
 	},
 	"Codex": {
 		// https://chatgpt.com/pricing, read 31 Dec 2026. Every id here is
@@ -72,25 +72,19 @@ var planNames = map[string]map[string]string{
 	},
 }
 
-// claudeTierSize finds the size of a Max plan at the end of Claude's
-// rate-limit tier, e.g. "default_claude_max_20x".
-var claudeTierSize = regexp.MustCompile(`_(\d+x)$`)
-
 // PlanName turns the plan a provider reports into the name a person knows it
 // by: Codex's "prolite" is "Pro 100" and Claude's "max/default_claude_max_20x"
-// is "Max 20x". A plan it has no name for is returned as it is.
+// is "Ultra". A plan it has no name for is returned as it is.
 func PlanName(provider, plan string) string {
-	id, tier := plan, ""
-	if provider == "Claude" {
-		// Claude's plan is "subscription/rate-limit tier".
-		id, tier, _ = strings.Cut(plan, "/")
+	name, ok := planNames[provider][plan]
+	if !ok && provider == "Claude" {
+		// Claude's plan is "subscription/rate-limit tier", and a tier without
+		// an entry of its own leaves the subscription's name.
+		subscription, _, _ := strings.Cut(plan, "/")
+		name, ok = planNames[provider][subscription]
 	}
-	name, ok := planNames[provider][id]
 	if !ok {
 		return plan
-	}
-	if size := claudeTierSize.FindStringSubmatch(tier); size != nil {
-		name += " " + size[1]
 	}
 	return name
 }

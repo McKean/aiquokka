@@ -91,8 +91,8 @@ aiquokka --version         # print the installed version
 
 ```
 $ aiquokka claude
-Claude  (max/default_claude_max_5x)
-───────────────────────────────────
+Claude  (Max)
+─────────────
   5h           [██████░░░░░░░░░░░░░░░▒░░]  24.0%   resets in 33m (Mon 19:00)
   Weekly       [███████████░░░▒░░░░░░░░░]  45.0%   resets in 2d20h (Thu 14:27)
   Weekly Fable [██████████████▓█░░░░░░░░]  67.0%   resets in 2d20h (Thu 14:27)
@@ -200,7 +200,7 @@ $ aiquokka grok --json
 ```
 
 `plan` is the plan's name as the provider's own pages give it, the same in
-JSON, YAML, the printed title and the tray: `Max 20x`, `Pro 100`, `SuperGrok`.
+JSON, YAML, the printed title and the tray: `Ultra`, `Pro 100`, `SuperGrok`.
 It is not an id to match on, and it changes when a provider renames a plan.
 Where aiquokka has no name for what the provider sends, `plan` is that, as sent.
 
