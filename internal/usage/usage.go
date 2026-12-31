@@ -155,7 +155,8 @@ func (w Window) TargetPercent(now time.Time) (float64, bool) {
 type Report struct {
 	// Provider is the display name, e.g. "Claude".
 	Provider string `json:"provider" yaml:"provider"`
-	// Plan describes the subscription tier when known, e.g. "max_20x".
+	// Plan is the subscription tier as the provider reports it, when known,
+	// e.g. "prolite". Every output names it with PlanName.
 	Plan string `json:"plan,omitempty" yaml:"plan,omitempty"`
 	// Account is whose login the report was fetched with, when the provider's
 	// stored login names it. Nil for providers whose login does not.
@@ -192,21 +193,21 @@ type Fact struct {
 	Value string `json:"value" yaml:"value"`
 }
 
-// reportOut is a Report as JSON prints it: the same keys in the same order,
-// with Windows a list even when the provider knows of none, never null, so
-// consumers always read an array. It names every field instead of embedding
-// Report because an embedded struct's keys print first, which would move
-// windows after extra.
+// reportOut is a Report as structured output prints it: the same keys in the
+// same order, the plan by its name, and Windows a list even when the provider
+// knows of none, never null, so consumers always read an array. It names every
+// field instead of embedding Report because an embedded struct's keys print
+// first, which would move windows after extra.
 type reportOut struct {
-	Provider string   `json:"provider"`
-	Plan     string   `json:"plan,omitempty"`
-	Account  *Account `json:"account,omitempty"`
-	Windows  []Window `json:"windows"`
-	Extra    []Fact   `json:"extra,omitempty"`
+	Provider string   `json:"provider" yaml:"provider"`
+	Plan     string   `json:"plan,omitempty" yaml:"plan,omitempty"`
+	Account  *Account `json:"account,omitempty" yaml:"account,omitempty"`
+	Windows  []Window `json:"windows" yaml:"windows"`
+	Extra    []Fact   `json:"extra,omitempty" yaml:"extra,omitempty"`
 }
 
 func (r Report) out() reportOut {
-	out := reportOut{Provider: r.Provider, Plan: r.Plan, Account: r.Account, Windows: r.Windows, Extra: r.Extra}
+	out := reportOut{Provider: r.Provider, Plan: PlanName(r.Provider, r.Plan), Account: r.Account, Windows: r.Windows, Extra: r.Extra}
 	if out.Windows == nil {
 		out.Windows = []Window{}
 	}
@@ -214,3 +215,5 @@ func (r Report) out() reportOut {
 }
 
 func (r Report) MarshalJSON() ([]byte, error) { return json.Marshal(r.out()) }
+
+func (r Report) MarshalYAML() (any, error) { return r.out(), nil }

@@ -175,7 +175,7 @@ keys the object by provider.
 $ aiquokka grok --json
 {
   "provider": "Grok",
-  "plan": "XPremium",
+  "plan": "X Premium",
   "account": {
     "id": "0b6f…",
     "email": "you@example.com"
@@ -198,6 +198,11 @@ $ aiquokka grok --json
   ]
 }
 ```
+
+`plan` is the plan's name as the provider's own pages give it, the same in
+JSON, YAML, the printed title and the tray: `Max 20x`, `Pro 100`, `SuperGrok`.
+It is not an id to match on, and it changes when a provider renames a plan.
+Where aiquokka has no name for what the provider sends, `plan` is that, as sent.
 
 `windows` is always a list: empty when the provider knows of none, never null.
 
@@ -346,7 +351,7 @@ Per-provider notes:
 - **Kiro** runs the installed CLI’s built-in `/usage` command non-interactively, so Kiro retains ownership of credentials and token refresh. It reports monthly credits, plan, reset date, and overage status.
 - **Antigravity** requires a signed-in `agy` on `PATH` and runs `agy usage --json`. Older versions without the usage subcommand use `agy -p /usage --output-format json`. The report shows enabled quota windows under `Usage`.
 - **Z.ai** reports the prepaid usage bundles (resource packages) as used/total token bars plus the pay-as-you-go cash balance. Bundles are model-specific — a bundle for `glm-5.3` stays untouched while requests to `glm-5.3-flash` burn cash — so check the "Applies to" fact if your cash drains faster than expected. The key is the Zhipu `{id}.{secret}` form; it is turned into a signed JWT locally. On the China platform, set `ZAI_BASE_URL=https://open.bigmodel.cn/api` (balance is then shown as CNY).
-- **Muse** reports the subscription's rolling 5-hour and weekly windows. Where the `muse login` device token is inline in `~/.config/muse/auth.json` (override with `MUSE_AUTH_PATH`), as on Linux, they come from the CLI's own key-mint call. `META_API_KEY` and dashboard keys cannot read quota, so they are not used. Meta omits the usage block while the 5-hour window is idle, which shows as "idle" rather than 0%; an inactive subscription or a missing payment method is reported as such. The endpoint is rate-limited, so one read is reused for five minutes. The minted key and every identity field are discarded, and the login is never written. On macOS the CLI keeps the token in its own Keychain item, which aiquokka does not read: it starts `muse serve --no-session-log`, asks it for `usage/read`, and ends it, waiting 15 seconds at most (`AIQUOKKA_MUSE_CLI_TIMEOUT` overrides the wait, e.g. `AIQUOKKA_MUSE_CLI_TIMEOUT=30s`). The host is slow to start — a few seconds, more under load — and stays silent until it answers, so a timeout names how long was waited and the last line the CLI wrote to stderr. That needs `muse` on `PATH` and raises no Keychain dialog. The CLI answers with the usage it last observed; when it has observed none, aiquokka prints "no usage windows reported" with the enable steps below. The plan shown this way is the tier's id, not its display name.
+- **Muse** reports the subscription's rolling 5-hour and weekly windows. Where the `muse login` device token is inline in `~/.config/muse/auth.json` (override with `MUSE_AUTH_PATH`), as on Linux, they come from the CLI's own key-mint call. `META_API_KEY` and dashboard keys cannot read quota, so they are not used. Meta omits the usage block while the 5-hour window is idle, which shows as "idle" rather than 0%; an inactive subscription or a missing payment method is reported as such. The endpoint is rate-limited, so one read is reused for five minutes. The minted key and every identity field are discarded, and the login is never written. On macOS the CLI keeps the token in its own Keychain item, which aiquokka does not read: it starts `muse serve --no-session-log`, asks it for `usage/read`, and ends it, waiting 15 seconds at most (`AIQUOKKA_MUSE_CLI_TIMEOUT` overrides the wait, e.g. `AIQUOKKA_MUSE_CLI_TIMEOUT=30s`). The host is slow to start — a few seconds, more under load — and stays silent until it answers, so a timeout names how long was waited and the last line the CLI wrote to stderr. That needs `muse` on `PATH` and raises no Keychain dialog. The CLI answers with the usage it last observed; when it has observed none, aiquokka prints "no usage windows reported" with the enable steps below. The CLI gives the plan as an id, which is named like any other (see `plan` under Machine-readable output).
 
 ### Muse on macOS: empty report but `muse` is installed
 

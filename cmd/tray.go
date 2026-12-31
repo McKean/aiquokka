@@ -546,7 +546,7 @@ func (a *trayApp) addProviderSections(results []fetchResult, now time.Time, m *t
 			continue
 		}
 		rep := src.report
-		plan := displayPlan(rep.Provider, rep.Plan)
+		plan := usage.PlanName(rep.Provider, rep.Plan)
 		m.addHeader(addImageRow(renderHeaderRow(a.face, logoGlyph(rep.Provider).template, rep.Provider, plan, 0), plan), rep.Provider)
 		if len(rep.Windows) == 0 {
 			addRow("No usage windows reported", "", a.glyphs.spacer).Disable()

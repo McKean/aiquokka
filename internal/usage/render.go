@@ -38,8 +38,8 @@ func RenderAligned(w io.Writer, r *Report, now time.Time, labelWidth int) {
 		labelWidth = 8
 	}
 	title := r.Provider
-	if r.Plan != "" {
-		title = fmt.Sprintf("%s  (%s)", r.Provider, r.Plan)
+	if plan := PlanName(r.Provider, r.Plan); plan != "" {
+		title = fmt.Sprintf("%s  (%s)", r.Provider, plan)
 	}
 	fmt.Fprintln(w, title)
 	fmt.Fprintln(w, strings.Repeat("─", len(stripANSI(title))))

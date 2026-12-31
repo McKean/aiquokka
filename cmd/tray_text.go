@@ -3,11 +3,9 @@ package cmd
 import (
 	"fmt"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/McKean/aiquokka/internal/usage"
@@ -49,40 +47,8 @@ func menuLabel(s string) string {
 	return strings.ReplaceAll(s, "_", "__")
 }
 
-var claudeTierSize = regexp.MustCompile(`_(\d+x)$`)
-
-// displayPlan turns raw plan identifiers into something readable, e.g.
-// Claude's "max/default_claude_max_20x" into "Max 20x" and "plus" into "Plus".
-func displayPlan(provider, plan string) string {
-	if provider == "Claude" {
-		sub, tier, _ := strings.Cut(plan, "/")
-		if sub == "" {
-			sub = tier
-		}
-		if m := claudeTierSize.FindStringSubmatch(tier); m != nil {
-			return capitalize(sub) + " " + m[1]
-		}
-		if !strings.Contains(sub, "_") {
-			return capitalize(sub)
-		}
-		return plan
-	}
-	if plan == strings.ToLower(plan) {
-		return capitalize(plan)
-	}
-	return plan
-}
-
-func capitalize(s string) string {
-	r, n := utf8.DecodeRuneInString(s)
-	if n == 0 {
-		return s
-	}
-	return string(unicode.ToUpper(r)) + s[n:]
-}
-
 func providerHeader(provider, plan string) string {
-	if plan = displayPlan(provider, plan); plan != "" {
+	if plan = usage.PlanName(provider, plan); plan != "" {
 		return fmt.Sprintf("%s  ·  %s", provider, plan)
 	}
 	return provider

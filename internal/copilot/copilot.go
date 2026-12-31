@@ -24,6 +24,7 @@ type appData struct {
 
 type copilotResponse struct {
 	CopilotPlan       string `json:"copilot_plan"`
+	AccessTypeSKU     string `json:"access_type_sku"`
 	QuotaResetDateUTC string `json:"quota_reset_date_utc"`
 	QuotaSnapshots    struct {
 		PremiumInteractions *struct {
@@ -132,7 +133,14 @@ func Fetch(ctx context.Context) (*usage.Report, error) {
 		return nil, err
 	}
 
-	report := &usage.Report{Provider: "Copilot", Plan: out.CopilotPlan, Account: usage.NewAccount(app.User, "")}
+	// copilot_plan says "individual" for a Student login too: only the SKU
+	// tells a Free or Student login from a paid one.
+	plan := out.CopilotPlan
+	switch out.AccessTypeSKU {
+	case "free_limited_copilot", "free_educational_quota":
+		plan = out.AccessTypeSKU
+	}
+	report := &usage.Report{Provider: "Copilot", Plan: plan, Account: usage.NewAccount(app.User, "")}
 
 	var resetsAt time.Time
 	var duration time.Duration

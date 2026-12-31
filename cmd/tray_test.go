@@ -2,14 +2,17 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"fyne.io/systray"
 	"github.com/McKean/aiquokka/internal/usage"
+	"gopkg.in/yaml.v3"
 )
 
 func TestNewTrayCmd(t *testing.T) {
@@ -255,19 +258,30 @@ func TestTextColumnsRow(t *testing.T) {
 	}
 }
 
-func TestDisplayPlan(t *testing.T) {
-	cases := []struct{ provider, plan, want string }{
-		{"Claude", "max/default_claude_max_20x", "Max 20x"},
-		{"Claude", "pro", "Pro"},
-		{"Claude", "", ""},
-		{"Codex", "plus", "Plus"},
-		{"Grok", "XPremium", "XPremium"},
-		{"Kiro", "KIRO PRO", "KIRO PRO"},
+func TestPlanHasOneNameInEveryOutput(t *testing.T) {
+	report := &usage.Report{Provider: "Codex", Plan: "prolite"}
+
+	asJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		if got := displayPlan(tc.provider, tc.plan); got != tc.want {
-			t.Errorf("displayPlan(%q, %q) = %q, want %q", tc.provider, tc.plan, got, tc.want)
-		}
+	if !strings.Contains(string(asJSON), `"plan":"Pro 100"`) {
+		t.Errorf("JSON = %s, want the plan's name", asJSON)
+	}
+	asYAML, err := yaml.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "provider: Codex\nplan: Pro 100\nwindows: []\n"; string(asYAML) != want {
+		t.Errorf("YAML = %q, want %q", asYAML, want)
+	}
+	var printed strings.Builder
+	usage.Render(&printed, report, time.Now())
+	if !strings.HasPrefix(printed.String(), "Codex  (Pro 100)\n") {
+		t.Errorf("printed = %q, want the plan's name in the title", printed.String())
+	}
+	if got := providerHeader(report.Provider, report.Plan); got != "Codex  ·  Pro 100" {
+		t.Errorf("tray header = %q, want the plan's name", got)
 	}
 }
 
